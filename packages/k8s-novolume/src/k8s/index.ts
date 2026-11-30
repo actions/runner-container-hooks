@@ -126,7 +126,11 @@ export async function createJobPod(
       command: ['sh', '-c', initCommands.join(' && ')],
       securityContext: {
         runAsGroup: 1001,
-        runAsUser: 1001
+        runAsUser: 1001,
+        runAsNonRoot: true,
+        allowPrivilegeEscalation: false,
+        capabilities: { drop: ['ALL'] },
+        seccompProfile: { type: 'RuntimeDefault' }
       },
       volumeMounts: [
         {

@@ -34,6 +34,23 @@ describe('Prepare job', () => {
     ).resolves.not.toThrow()
   })
 
+  it('should run fs-init within the restricted Pod Security Standard', async () => {
+    await prepareJob(prepareJobData.args, prepareJobOutputFilePath)
+    const content = JSON.parse(
+      fs.readFileSync(prepareJobOutputFilePath).toString()
+    )
+    const pod = await getPodByName(content.state.jobPod)
+    const init = pod.spec?.initContainers?.find(c => c.name === 'fs-init')
+    expect(init?.securityContext).toEqual(
+      expect.objectContaining({
+        runAsNonRoot: true,
+        allowPrivilegeEscalation: false,
+        capabilities: { drop: ['ALL'] },
+        seccompProfile: { type: 'RuntimeDefault' }
+      })
+    )
+  })
+
   it('should generate output file in JSON format', async () => {
     await prepareJob(prepareJobData.args, prepareJobOutputFilePath)
     const content = fs.readFileSync(prepareJobOutputFilePath)
