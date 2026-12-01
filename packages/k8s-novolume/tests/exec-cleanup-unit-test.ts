@@ -405,9 +405,10 @@ describe('cleanup stops job processes before deleting pods', () => {
 
   it('skips the exec when the job container is not running', async () => {
     const calls: string[] = []
-    jest
-      .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
-      .mockResolvedValue({ status: { containerStatuses: [] } })
+    jest.spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod').mockResolvedValue({
+      metadata: { labels: { 'runner-pod': 'runner-abc' } },
+      status: { containerStatuses: [] }
+    })
     const exec = jest.spyOn(k8s.Exec.prototype, 'exec')
     stubPrune(calls)
 
@@ -417,11 +418,21 @@ describe('cleanup stops job processes before deleting pods', () => {
     expect(calls).toEqual(['listPods', 'deletePod'])
   })
 
-  it('skips the exec without a warning when the pod belongs to another runner', async () => {
+  it.each([
+    ['carries another runner label', runningJobPod('runner-abc-other')],
+    ['carries no runner label', { ...runningJobPod(), metadata: {} }],
+    [
+      'belongs to another runner and sets hostPID',
+      {
+        ...runningJobPod('runner-abc-other'),
+        spec: { containers: [], hostPID: true }
+      }
+    ]
+  ])('skips the exec without a warning when the pod %s', async (_, pod) => {
     const calls: string[] = []
     jest
       .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
-      .mockResolvedValue(runningJobPod('runner-abc-other'))
+      .mockResolvedValue(pod)
     const exec = jest.spyOn(k8s.Exec.prototype, 'exec')
     stubPrune(calls)
     const warning = jest
