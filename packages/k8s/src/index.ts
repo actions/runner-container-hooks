@@ -13,6 +13,7 @@ import {
   runScriptStep
 } from './hooks'
 import { isAuthPermissionsOK, namespace, requiredPermissions } from './k8s'
+import { exitNonZeroIfLoopDrains } from './exit-guard'
 
 async function run(): Promise<void> {
   try {
@@ -53,4 +54,5 @@ async function run(): Promise<void> {
   }
 }
 
+exitNonZeroIfLoopDrains()
 void run()

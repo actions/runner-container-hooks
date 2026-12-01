@@ -512,3 +512,56 @@ export function formatError(err: unknown): string {
   // (which would quote strings and refuse to handle symbols).
   return String(err)
 }
+
+/**
+ * Shell script that sends SIGTERM to every process in the container except
+ * PID 1 and itself, waits up to `graceSeconds` for them to exit, then sends
+ * SIGKILL to any left and waits up to 5s more. It needs a POSIX sh, `sleep`
+ * and /proc. It exits 0 even when processes survive, and prints their PIDs.
+ *
+ * Zombies are not counted as alive, because the container's PID 1 (tail by
+ * default) does not reap orphaned children. Neither are processes the exec
+ * user may not signal, such as a root process under a non-root job, since
+ * waiting cannot stop them. `procRoot` is a parameter so tests can point the
+ * script at a fixture tree.
+ */
+export function stopProcessesScript(
+  graceSeconds: number,
+  procRoot = '/proc'
+): string {
+  const grace = Math.max(0, Math.floor(graceSeconds))
+  return [
+    `root=${shlex.quote(procRoot)}`,
+    '# Sets left to the PIDs this user can signal and other to the rest.',
+    'scan() {',
+    '  left=""; other=""',
+    '  for f in "$root"/[0-9]*/stat; do',
+    '    p=${f#"$root"/}; p=${p%/stat}',
+    '    if [ "$p" = 1 ] || [ "$p" = "$$" ]; then continue; fi',
+    '    s=""; read -r s 2>/dev/null < "$f" || continue',
+    '    s=${s##*) }; s=${s%% *}',
+    '    if [ "$s" = Z ] || [ -z "$s" ]; then continue; fi',
+    '    if kill -0 "$p" 2>/dev/null; then left="$left $p"',
+    '    elif [ -e "$f" ]; then other="$other $p"; fi',
+    '  done',
+    '}',
+    'alive() { scan; [ -n "$left" ]; }',
+    'if alive; then',
+    '  echo "Stopping processes left in the job container"',
+    '  kill -TERM -1 2>/dev/null',
+    '  i=0',
+    `  while alive && [ "$i" -lt ${grace} ]; do sleep 1; i=$((i + 1)); done`,
+    '  if alive; then',
+    `    echo "Processes still running after ${grace}s, sending SIGKILL"`,
+    '    kill -KILL -1 2>/dev/null',
+    '    i=0',
+    '    while alive && [ "$i" -lt 5 ]; do sleep 1; i=$((i + 1)); done',
+    '  fi',
+    'fi',
+    'scan',
+    'if [ -n "$left$other" ]; then',
+    '  echo "Processes still running in the job container:$left$other"',
+    'fi',
+    'exit 0'
+  ].join('\n')
+}

@@ -9,6 +9,7 @@ import {
   getSecretName,
   getStepPodName,
   getVolumeClaimName,
+  JOB_CONTAINER_NAME,
   RunnerInstanceLabel
 } from '../hooks/constants'
 import {
@@ -19,7 +20,8 @@ import {
   useRwoRequiredAffinity,
   ensureRequiredNodeAffinity,
   nodeNameRequirement,
-  fixArgs
+  fixArgs,
+  stopProcessesScript
 } from './utils'
 import { parsePositiveMsEnv, WebSocketHeartbeat } from './heartbeat'
 import type { HeartbeatWebSocket } from './heartbeat'
@@ -304,6 +306,12 @@ export async function execPodStep(
   return new Promise<number>((resolve, reject) => {
     core.debug('[execPodStep] About to call exec.exec')
     let ws: HeartbeatWebSocket | null = null
+    // The status frame is the only report of the command's exit code.
+    // client-node never calls the status callback when the stream closes
+    // without one, so a dropped stream would leave this promise pending.
+    // The event loop then drains and the hook exits 0 while the command
+    // is still running in the pod.
+    let settled = false
 
     exec
       .exec(
@@ -316,6 +324,7 @@ export async function execPodStep(
         stdin ?? null,
         false /* tty */,
         async resp => {
+          settled = true
           core.debug(
             `[execPodStep] execPodStep response: ${JSON.stringify(resp)}`
           )
@@ -363,13 +372,38 @@ export async function execPodStep(
       .then(websocket => {
         core.debug('[execPodStep] exec.exec resolved, ws object received')
         ws = websocket
-        if (ws) {
-          heartbeat.start(ws, reject)
-        } else {
+        if (!websocket) {
           core.warning('[Heartbeat] WebSocket is null, heartbeat not started')
+          return
         }
+        heartbeat.start(websocket, err => {
+          settled = true
+          reject(err)
+        })
+        // Kept so the rejection below names why the stream went away.
+        let lastError: unknown
+        websocket.on('error', err => {
+          lastError = err
+          core.debug(`[execPodStep] stream error: ${err}`)
+        })
+        websocket.on('close', (code, reason) => {
+          if (settled) {
+            return
+          }
+          settled = true
+          reject(
+            new Error(
+              `exec stream closed (code ${code}${
+                reason?.length ? `, ${reason}` : ''
+              }${
+                lastError === undefined ? '' : `, last error: ${lastError}`
+              }) before the command reported an exit status; the command may still be running in the pod`
+            )
+          )
+        })
       })
       .catch(async e => {
+        settled = true
         heartbeat.stop()
         core.error(`[execPodStep] exec.exec threw error: ${e}`)
 
@@ -395,6 +429,84 @@ export async function execPodStep(
         reject(e)
       })
   })
+}
+
+export const STOP_PROCESSES_GRACE_SECONDS = 10
+
+/**
+ * Sends SIGTERM to every process in the job container except its PID 1,
+ * waits up to `graceSeconds`, then SIGKILLs what is left and waits up to 5s
+ * more. It does not guarantee that every process has exited. The script
+ * prints any that survive, and the caller deletes the pod either way.
+ * The checks in stopProcessesInPod can return or reject before any signal.
+ *
+ * A step cancelled by the runner, or one whose exec stream dropped, leaves its
+ * processes running in the container. Deleting the pod signals all containers
+ * at once, so service containers would otherwise shut down under processes
+ * that still use them.
+ */
+export async function stopJobContainerProcesses(
+  podName: string,
+  graceSeconds = STOP_PROCESSES_GRACE_SECONDS,
+  timeoutMs = (graceSeconds + 20) * 1000
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(`timed out after ${timeoutMs}ms stopping job processes`)
+        ),
+      timeoutMs
+    )
+  })
+  try {
+    await Promise.race([stopProcessesInPod(podName, graceSeconds), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function stopProcessesInPod(
+  podName: string,
+  graceSeconds: number
+): Promise<void> {
+  let pod: k8s.V1Pod
+  try {
+    pod = await getPodByName(podName)
+  } catch (err) {
+    if ((err as { code?: unknown })?.code === 404) {
+      core.debug('stopJobContainerProcesses: job pod not found')
+      return
+    }
+    throw err
+  }
+  // The job pod name is a truncated runner name, so it can collide with
+  // another runner's pod. prunePods selects by this label for the same reason.
+  const owner = new RunnerInstanceLabel()
+  if (pod.metadata?.labels?.[owner.key] !== owner.value) {
+    core.debug(
+      "stopJobContainerProcesses: job pod does not carry this runner's label"
+    )
+    return
+  }
+  const jobContainerRunning = pod.status?.containerStatuses?.some(
+    s => s.name === JOB_CONTAINER_NAME && s.state?.running
+  )
+  if (!jobContainerRunning) {
+    core.debug('stopJobContainerProcesses: job container is not running')
+    return
+  }
+  if (pod.spec?.shareProcessNamespace || pod.spec?.hostPID) {
+    throw new Error(
+      'job pod sets shareProcessNamespace or hostPID, so its processes cannot be stopped without signalling other containers'
+    )
+  }
+  await execPodStep(
+    ['sh', '-c', stopProcessesScript(graceSeconds)],
+    podName,
+    JOB_CONTAINER_NAME
+  )
 }
 
 export async function waitForJobToComplete(jobName: string): Promise<void> {
