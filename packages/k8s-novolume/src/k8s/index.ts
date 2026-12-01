@@ -417,10 +417,11 @@ export const STOP_PROCESSES_GRACE_SECONDS = 10
  * at once, so service containers would otherwise shut down under processes
  * that still use them.
  *
- * Returns without stopping anything when the job pod is gone (404) or its job
- * container is not running. Any other failure to read the pod or run the
- * script rejects, as does running past `timeoutMs`, which bounds the pod read
- * and the exec together.
+ * Returns without stopping anything when the job pod is gone (404), carries
+ * another runner's RunnerInstanceLabel, or its job container is not running.
+ * Rejects without signalling when the pod sets shareProcessNamespace or
+ * hostPID. Any other failure to read the pod or run the script rejects, as does
+ * running past `timeoutMs`, which bounds the pod read and the exec together.
  */
 export async function stopJobContainerProcesses(
   podName: string,
