@@ -461,6 +461,26 @@ describe('cleanup stops job processes before deleting pods', () => {
     }
   )
 
+  it('skips the exec without a warning when a shared-PID pod has no running job container', async () => {
+    const calls: string[] = []
+    jest.spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod').mockResolvedValue({
+      metadata: { labels: { 'runner-pod': 'runner-abc' } },
+      spec: { containers: [], shareProcessNamespace: true },
+      status: { containerStatuses: [] }
+    })
+    const exec = jest.spyOn(k8s.Exec.prototype, 'exec')
+    stubPrune(calls)
+    const warning = jest
+      .spyOn(core, 'warning')
+      .mockImplementation(() => undefined)
+
+    await cleanupJob()
+
+    expect(exec).not.toHaveBeenCalled()
+    expect(warning).not.toHaveBeenCalled()
+    expect(calls).toEqual(['listPods', 'deletePod'])
+  })
+
   it('gives up on a pod read that never returns, after the timeout', async () => {
     jest
       .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
