@@ -31,8 +31,9 @@ function stubExec(
     })
 }
 
-function runningJobPod(): k8s.V1Pod {
+function runningJobPod(owner = 'runner-abc'): k8s.V1Pod {
   return {
+    metadata: { labels: { 'runner-pod': owner } },
     status: {
       containerStatuses: [
         {
@@ -413,6 +414,24 @@ describe('cleanup stops job processes before deleting pods', () => {
     await cleanupJob()
 
     expect(exec).not.toHaveBeenCalled()
+    expect(calls).toEqual(['listPods', 'deletePod'])
+  })
+
+  it('skips the exec without a warning when the pod belongs to another runner', async () => {
+    const calls: string[] = []
+    jest
+      .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
+      .mockResolvedValue(runningJobPod('runner-abc-other'))
+    const exec = jest.spyOn(k8s.Exec.prototype, 'exec')
+    stubPrune(calls)
+    const warning = jest
+      .spyOn(core, 'warning')
+      .mockImplementation(() => undefined)
+
+    await cleanupJob()
+
+    expect(exec).not.toHaveBeenCalled()
+    expect(warning).not.toHaveBeenCalled()
     expect(calls).toEqual(['listPods', 'deletePod'])
   })
 

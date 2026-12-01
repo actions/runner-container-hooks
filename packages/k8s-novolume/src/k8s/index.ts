@@ -458,6 +458,13 @@ async function stopProcessesInPod(
     }
     throw err
   }
+  // The job pod name is a truncated runner name, so it can collide with
+  // another runner's pod. prunePods selects by this label for the same reason.
+  const owner = new RunnerInstanceLabel()
+  if (pod.metadata?.labels?.[owner.key] !== owner.value) {
+    core.debug('stopJobContainerProcesses: job pod belongs to another runner')
+    return
+  }
   const jobContainerRunning = pod.status?.containerStatuses?.some(
     s => s.name === JOB_CONTAINER_NAME && s.state?.running
   )
