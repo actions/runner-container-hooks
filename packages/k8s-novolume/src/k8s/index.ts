@@ -416,12 +416,6 @@ export const STOP_PROCESSES_GRACE_SECONDS = 10
  * processes running in the container. Deleting the pod signals all containers
  * at once, so service containers would otherwise shut down under processes
  * that still use them.
- *
- * Returns without stopping anything when the job pod is gone (404), carries
- * another runner's RunnerInstanceLabel, or its job container is not running.
- * Rejects without signalling when the pod sets shareProcessNamespace or
- * hostPID. Any other failure to read the pod or run the script rejects, as does
- * running past `timeoutMs`, which bounds the pod read and the exec together.
  */
 export async function stopJobContainerProcesses(
   podName: string,
@@ -473,8 +467,6 @@ async function stopProcessesInPod(
     core.debug('stopJobContainerProcesses: job container is not running')
     return
   }
-  // stopProcessesScript runs kill -1. With a shared PID namespace that reaches
-  // the service containers, and with hostPID the node's processes.
   if (pod.spec?.shareProcessNamespace || pod.spec?.hostPID) {
     throw new Error(
       'job pod sets shareProcessNamespace or hostPID, so its processes cannot be stopped without signalling other containers'
