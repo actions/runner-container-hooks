@@ -457,7 +457,9 @@ async function stopProcessesInPod(
   // another runner's pod. prunePods selects by this label for the same reason.
   const owner = new RunnerInstanceLabel()
   if (pod.metadata?.labels?.[owner.key] !== owner.value) {
-    core.debug('stopJobContainerProcesses: job pod belongs to another runner')
+    core.debug(
+      "stopJobContainerProcesses: job pod does not carry this runner's label"
+    )
     return
   }
   const jobContainerRunning = pod.status?.containerStatuses?.some(
