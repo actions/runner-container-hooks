@@ -411,6 +411,7 @@ export const STOP_PROCESSES_GRACE_SECONDS = 10
  * waits up to `graceSeconds`, then SIGKILLs what is left and waits up to 5s
  * more. It does not guarantee that every process has exited. The script
  * prints any that survive, and the caller deletes the pod either way.
+ * The checks in stopProcessesInPod can return or reject before any signal.
  *
  * A step cancelled by the runner, or one whose exec stream dropped, leaves its
  * processes running in the container. Deleting the pod signals all containers
