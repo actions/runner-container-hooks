@@ -435,6 +435,32 @@ describe('cleanup stops job processes before deleting pods', () => {
     expect(calls).toEqual(['listPods', 'deletePod'])
   })
 
+  it.each([{ shareProcessNamespace: true }, { hostPID: true }])(
+    'warns and skips the exec when the pod spec sets %o',
+    async setting => {
+      const calls: string[] = []
+      jest
+        .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
+        .mockResolvedValue({
+          ...runningJobPod(),
+          spec: { containers: [], ...setting }
+        })
+      const exec = jest.spyOn(k8s.Exec.prototype, 'exec')
+      stubPrune(calls)
+      const warning = jest
+        .spyOn(core, 'warning')
+        .mockImplementation(() => undefined)
+
+      await cleanupJob()
+
+      expect(exec).not.toHaveBeenCalled()
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('shareProcessNamespace or hostPID')
+      )
+      expect(calls).toEqual(['listPods', 'deletePod'])
+    }
+  )
+
   it('gives up on a pod read that never returns, after the timeout', async () => {
     jest
       .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')

@@ -465,6 +465,13 @@ async function stopProcessesInPod(
     core.debug('stopJobContainerProcesses: job pod belongs to another runner')
     return
   }
+  // stopProcessesScript runs kill -1. With a shared PID namespace that reaches
+  // the service containers, and with hostPID the node's processes.
+  if (pod.spec?.shareProcessNamespace || pod.spec?.hostPID) {
+    throw new Error(
+      'job pod sets shareProcessNamespace or hostPID, so its processes cannot be stopped without signalling other containers'
+    )
+  }
   const jobContainerRunning = pod.status?.containerStatuses?.some(
     s => s.name === JOB_CONTAINER_NAME && s.state?.running
   )
