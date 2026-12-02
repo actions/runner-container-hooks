@@ -171,6 +171,23 @@ describe('WebSocketHeartbeat', () => {
       expect(reject).not.toHaveBeenCalled()
     })
 
+    it('does not rearm the pong deadline when a pong arrives after stop', () => {
+      const ws = new MockWebSocket(1)
+      const reject = jest.fn()
+      const hb = new WebSocketHeartbeat(100, 200)
+
+      hb.start(ws, reject)
+      jest.advanceTimersByTime(100)
+      hb.stop()
+
+      ws.emit('pong')
+      jest.advanceTimersByTime(500)
+
+      expect(ws.close).not.toHaveBeenCalled()
+      expect(reject).not.toHaveBeenCalled()
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
     it('stops automatically when the WebSocket emits close', () => {
       const ws = new MockWebSocket(1)
       const reject = jest.fn()

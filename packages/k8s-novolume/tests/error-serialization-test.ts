@@ -336,8 +336,11 @@ describe('error serialization', () => {
     })
 
     it.each([
-      ['to', () => execCpToPod('test-pod', '/tmp/src', '/workspace')],
-      ['from', () => execCpFromPod('test-pod', '/workspace/output', '/tmp/dst')]
+      ['to', async () => execCpToPod('test-pod', '/tmp/src', '/workspace')],
+      [
+        'from',
+        async () => execCpFromPod('test-pod', '/workspace/output', '/tmp/dst')
+      ]
     ])('retries a stalled copy %s the pod', async (_direction, copy) => {
       const socket = new MockCopyWebSocket()
       mockExec
@@ -421,6 +424,20 @@ describe('error serialization', () => {
       let finishTransfer = (): void => {
         throw new Error('transfer has not started')
       }
+      let finishExtraction: (error?: Error | null) => void = () => {
+        throw new Error('extraction has not started')
+      }
+      const extractionStarted = new Promise<void>(resolve => {
+        jest.mocked(tar.extract).mockImplementation(
+          () =>
+            new Writable({
+              final(callback) {
+                finishExtraction = callback
+                resolve()
+              }
+            })
+        )
+      })
       mockExec.mockImplementationOnce(
         async (
           _namespace,
@@ -444,15 +461,17 @@ describe('error serialization', () => {
       const copying = execCpFromPod('test-pod', '/workspace/output', '/tmp/dst')
       await jest.advanceTimersByTimeAsync(10)
       expect(socket.ping).toHaveBeenCalled()
-      socket.emit('pong')
-      await jest.advanceTimersByTimeAsync(15)
-      expect(socket.close).not.toHaveBeenCalled()
 
       finishTransfer()
+      await extractionStarted
+      socket.emit('pong')
+      await jest.advanceTimersByTimeAsync(30)
+      expect(socket.close).not.toHaveBeenCalled()
+      expect(mockExec).toHaveBeenCalledTimes(1)
+
+      finishExtraction()
       await copying
-      const pingCount = socket.ping.mock.calls.length
       await jest.advanceTimersByTimeAsync(100)
-      expect(socket.ping).toHaveBeenCalledTimes(pingCount)
       expect(socket.close).toHaveBeenCalled()
       expect(jest.getTimerCount()).toBe(0)
     })
