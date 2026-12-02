@@ -440,7 +440,7 @@ describe('cleanup stops job processes before deleting pods', () => {
       .spyOn(k8s.CoreV1Api.prototype, 'deleteNamespacedPod')
       .mockImplementation(async () => {
         calls.push('deletePod')
-        // deletePod polls readNamespacedPod until the pod is gone.
+        // Report the pod as gone, so cleanup stops waiting for its deletion.
         jest
           .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
           .mockRejectedValue(new k8s.ApiException(404, 'Not Found', {}, {}))
