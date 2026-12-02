@@ -15,6 +15,26 @@ import {
 import { stopProcessesScript } from '../src/k8s/utils'
 
 // Unit tests that stub the Kubernetes client, so they need no cluster.
+// The client loads a kubeconfig with no server behind it, so a call the stubs
+// miss fails instead of reaching the developer's current context.
+const NO_CLUSTER = 'https://127.0.0.1:1'
+jest.mock('@kubernetes/client-node', () => {
+  const actual: typeof import('@kubernetes/client-node') = jest.requireActual(
+    '@kubernetes/client-node'
+  )
+  actual.KubeConfig.prototype.loadFromDefault = function (
+    this: InstanceType<typeof actual.KubeConfig>
+  ) {
+    this.loadFromOptions({
+      clusters: [{ name: 'none', server: 'https://127.0.0.1:1' }],
+      users: [{ name: 'none' }],
+      contexts: [{ name: 'none', cluster: 'none', user: 'none' }],
+      currentContext: 'none'
+    })
+  }
+  return actual
+})
+
 beforeAll(() => {
   process.env.ACTIONS_RUNNER_KUBERNETES_NAMESPACE = 'test-ns'
 })
@@ -48,6 +68,12 @@ function runningJobPod(owner = 'runner-abc'): k8s.V1Pod {
     }
   }
 }
+
+it('loads a kubeconfig with no cluster behind it', () => {
+  const kc = new k8s.KubeConfig()
+  kc.loadFromDefault()
+  expect(kc.getCurrentCluster()?.server).toBe(NO_CLUSTER)
+})
 
 describe('execPodStep exit status', () => {
   afterEach(() => jest.restoreAllMocks())
@@ -344,6 +370,27 @@ describe('stopProcessesScript', () => {
     )
   })
 
+  it.each([
+    { grace: 2.7, sleeps: 2 },
+    { grace: -5, sleeps: 0 }
+  ])(
+    'rounds a grace period of $grace down to $sleeps whole seconds',
+    ({ grace, sleeps }) => {
+      proc(1, 'tail', 'S')
+      proc(42, 'psql', 'S', 'ignores-term')
+      const { stdout, calls } = run(grace)
+      expect(calls).toEqual([
+        'kill -TERM -1',
+        ...Array(sleeps).fill('sleep 1'),
+        'kill -KILL -1'
+      ])
+      expect(stdout).toBe(
+        'Stopping processes left in the job container\n' +
+          `Processes still running after ${sleeps}s, sending SIGKILL\n`
+      )
+    }
+  )
+
   it('does not wait on a process it cannot signal, and prints it', () => {
     proc(1, 'tail', 'S')
     proc(42, 'node', 'R')
@@ -617,10 +664,15 @@ describe('cleanup stops job processes before deleting pods', () => {
     jest
       .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
       .mockResolvedValue(runningJobPod())
-    stubExec(() => undefined)
+    let socket: EventEmitter | undefined
+    stubExec(ws => {
+      socket = ws
+    })
 
     await expect(
       stopJobContainerProcesses('runner-abc-workflow', 0, 50)
     ).rejects.toThrow('timed out after 50ms stopping job processes')
+    // Settle the abandoned exec so its heartbeat stops with the test.
+    socket?.emit('close', 1006, Buffer.from(''))
   })
 })
