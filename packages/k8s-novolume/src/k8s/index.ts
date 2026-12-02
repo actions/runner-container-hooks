@@ -284,8 +284,6 @@ export async function execPodStep(
   return new Promise<number>((resolve, reject) => {
     core.debug('[execPodStep] About to call exec.exec')
     let ws: HeartbeatWebSocket | null = null
-    // Set once this promise settles. The close handler below rejects when the
-    // stream closes before that.
     let settled = false
 
     exec
