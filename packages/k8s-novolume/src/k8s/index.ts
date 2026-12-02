@@ -248,6 +248,10 @@ export async function deletePod(name: string): Promise<void> {
   })
 }
 
+export class ExecStreamClosedError extends Error {
+  name = 'ExecStreamClosedError'
+}
+
 export async function execPodStep(
   command: string[],
   podName: string,
@@ -365,11 +369,13 @@ export async function execPodStep(
           }
           settled = true
           reject(
-            new Error(
+            new ExecStreamClosedError(
               `exec stream closed (code ${code}${
                 reason?.length ? `, ${reason}` : ''
               }${
-                lastError === undefined ? '' : `, last error: ${lastError}`
+                lastError === undefined
+                  ? ''
+                  : `, last error: ${formatError(lastError)}`
               }) before the command reported an exit status; the command may still be running in the pod`
             )
           )
@@ -1039,7 +1045,12 @@ export async function isPodContainerAlpine(
       podName,
       containerName
     )
-  } catch {
+  } catch (err) {
+    // A closed stream reported no exit status, so the image is still unknown.
+    if (err instanceof ExecStreamClosedError) {
+      throw err
+    }
+    // The check exits 1 when the release file does not name alpine.
     isAlpine = false
   }
 

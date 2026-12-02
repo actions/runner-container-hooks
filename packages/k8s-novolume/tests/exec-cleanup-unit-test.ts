@@ -7,7 +7,11 @@ import * as core from '@actions/core'
 import * as k8s from '@kubernetes/client-node'
 import { cleanupJob } from '../src/hooks'
 import { exitNonZeroIfLoopDrains } from '../src/exit-guard'
-import { execPodStep, stopJobContainerProcesses } from '../src/k8s'
+import {
+  execPodStep,
+  isPodContainerAlpine,
+  stopJobContainerProcesses
+} from '../src/k8s'
 import { stopProcessesScript } from '../src/k8s/utils'
 
 // Unit tests that stub the Kubernetes client, so they need no cluster.
@@ -79,7 +83,7 @@ describe('execPodStep exit status', () => {
       ws.emit('close', 1006, Buffer.from(''))
     })
     await expect(execPodStep(['sleep', '100'], 'pod', 'job')).rejects.toThrow(
-      /closed \(code 1006, last error: Error: socket hang up\) before the command reported an exit status/
+      /closed \(code 1006, last error: socket hang up\) before the command reported an exit status/
     )
   })
 
@@ -89,6 +93,33 @@ describe('execPodStep exit status', () => {
       .mockRejectedValue(new Error('connect ECONNREFUSED'))
     await expect(execPodStep(['true'], 'pod', 'job')).rejects.toThrow(
       'connect ECONNREFUSED'
+    )
+  })
+})
+
+describe('isPodContainerAlpine', () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it('returns true when the check exits 0', async () => {
+    stubExec((ws, status) => {
+      status({ status: 'Success' })
+      ws.emit('close', 1000, Buffer.from(''))
+    })
+    await expect(isPodContainerAlpine('pod', 'job')).resolves.toBe(true)
+  })
+
+  it('returns false when the check exits non-zero', async () => {
+    stubExec((ws, status) => {
+      status({ status: 'Failure', message: 'command terminated with exit 1' })
+      ws.emit('close', 1000, Buffer.from(''))
+    })
+    await expect(isPodContainerAlpine('pod', 'job')).resolves.toBe(false)
+  })
+
+  it('rejects when the stream closes before the check reports a status', async () => {
+    stubExec(ws => ws.emit('close', 1006, Buffer.from('')))
+    await expect(isPodContainerAlpine('pod', 'job')).rejects.toThrow(
+      /before the command reported an exit status/
     )
   })
 })
