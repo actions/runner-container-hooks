@@ -391,6 +391,14 @@ describe('stopProcessesScript', () => {
     }
   )
 
+  it('sends no signal and prints the PIDs when the processes left cannot be signalled', () => {
+    proc(1, 'tail', 'S')
+    proc(50, 'sudo', 'S', 'unsignalable')
+    const { stdout, calls } = run(10)
+    expect(calls).toEqual([])
+    expect(stdout).toBe('Processes still running in the job container: 50\n')
+  })
+
   it('does not wait on a process it cannot signal, and prints it', () => {
     proc(1, 'tail', 'S')
     proc(42, 'node', 'R')
