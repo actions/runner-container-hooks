@@ -42,6 +42,19 @@ beforeAll(() => {
 
 type StatusCallback = (status: k8s.V1Status) => void
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined
+  const promise = new Promise<T>(r => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+// Lets pending promise callbacks and one I/O turn run before an assertion.
+async function flush(): Promise<void> {
+  await new Promise(resolve => setImmediate(resolve))
+}
+
 function stubExec(
   behave: (ws: EventEmitter, status: StatusCallback, cmd: string[]) => void
 ): jest.SpyInstance {
@@ -112,6 +125,38 @@ describe('execPodStep exit status', () => {
     await expect(execPodStep(['sleep', '100'], 'pod', 'job')).rejects.toThrow(
       /closed \(code 1006, last error: socket hang up\) before the command reported an exit status/
     )
+  })
+
+  it('rejects and closes the socket when the caller aborts', async () => {
+    const close = jest.fn()
+    stubExec(ws => Object.assign(ws, { close }))
+    const controller = new AbortController()
+    const result = execPodStep(
+      ['sleep', '100'],
+      'pod',
+      'job',
+      undefined,
+      controller.signal
+    )
+    await flush()
+    controller.abort()
+    await expect(result).rejects.toThrow('exec aborted by the caller')
+    expect(close).toHaveBeenCalled()
+  })
+
+  it('ignores an abort after the command reported its status', async () => {
+    const close = jest.fn()
+    stubExec((ws, status) => {
+      Object.assign(ws, { close })
+      status({ status: 'Success' })
+      ws.emit('close', 1000, Buffer.from(''))
+    })
+    const controller = new AbortController()
+    await expect(
+      execPodStep(['true'], 'pod', 'job', undefined, controller.signal)
+    ).resolves.toBe(0)
+    controller.abort()
+    expect(close).not.toHaveBeenCalled()
   })
 
   it('names the close reason when the stream closes with one', async () => {
@@ -685,34 +730,35 @@ describe('cleanup stops job processes before deleting pods', () => {
       .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
       .mockResolvedValue(runningJobPod())
     const close = jest.fn()
-    jest.spyOn(k8s.Exec.prototype, 'exec').mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 100))
-      return Object.assign(new EventEmitter(), { close }) as never
-    })
+    const socket = deferred<EventEmitter>()
+    jest
+      .spyOn(k8s.Exec.prototype, 'exec')
+      .mockImplementation(async () => (await socket.promise) as never)
+    const stop = jest.spyOn(WebSocketHeartbeat.prototype, 'stop')
 
     await expect(
       stopJobContainerProcesses('runner-abc-workflow', 0, 50)
     ).rejects.toThrow('timed out after 50ms stopping job processes')
     expect(close).not.toHaveBeenCalled()
-    await new Promise(resolve => setTimeout(resolve, 100))
+    socket.resolve(Object.assign(new EventEmitter(), { close }))
+    await flush()
     expect(close).toHaveBeenCalled()
+    expect(stop).toHaveBeenCalled()
   })
 
   it('does not open an exec when the pod read returns after the timeout', async () => {
-    jest
+    const pod = deferred<k8s.V1Pod>()
+    const read = jest
       .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
-      .mockImplementation(
-        async () =>
-          new Promise(resolve =>
-            setTimeout(() => resolve(runningJobPod()), 100)
-          )
-      )
+      .mockImplementation(async () => pod.promise)
     const exec = jest.spyOn(k8s.Exec.prototype, 'exec')
 
     await expect(
       stopJobContainerProcesses('runner-abc-workflow', 0, 50)
     ).rejects.toThrow('timed out after 50ms stopping job processes')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    pod.resolve(runningJobPod())
+    await flush()
+    expect(read).toHaveBeenCalled()
     expect(exec).not.toHaveBeenCalled()
   })
 })
