@@ -2,10 +2,9 @@ import * as core from '@actions/core'
 
 /**
  * Exits 1 if the event loop drains before the hook called process.exit.
- * Every command path ends in an explicit process.exit, so reaching
- * beforeExit means an awaited promise never settled, such as an exec whose
- * stream went away. Without this guard Node exits 0 and the runner reports
- * the step as successful.
+ * The caller must end each successful path with process.exit. A drained loop
+ * then means an awaited promise did not settle, such as an exec whose stream
+ * went away.
  */
 export function exitNonZeroIfLoopDrains(): void {
   process.once('beforeExit', () => {

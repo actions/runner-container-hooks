@@ -310,11 +310,8 @@ export async function execPodStep(
   return new Promise<number>((resolve, reject) => {
     core.debug('[execPodStep] About to call exec.exec')
     let ws: HeartbeatWebSocket | null = null
-    // The status frame is the only report of the command's exit code.
-    // client-node never calls the status callback when the stream closes
-    // without one, so a dropped stream would leave this promise pending.
-    // The event loop then drains and the hook exits 0 while the command
-    // is still running in the pod.
+    // Set once this promise settles. The close handler below rejects when the
+    // stream closes before that.
     let settled = false
 
     exec
