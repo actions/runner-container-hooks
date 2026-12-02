@@ -247,6 +247,37 @@ export async function deletePod(name: string): Promise<void> {
   })
 }
 
+function createWebSocketHeartbeat(): WebSocketHeartbeat {
+  const pingPeriodMs = parsePositiveMsEnv(
+    process.env.ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS,
+    5000
+  )
+  const pongDeadlineMs = parsePositiveMsEnv(
+    process.env.ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS,
+    pingPeriodMs * 12 + 1000
+  )
+  core.debug(
+    `[Heartbeat] Config: pingPeriodMs=${pingPeriodMs}, pongDeadlineMs=${pongDeadlineMs}`
+  )
+  return new WebSocketHeartbeat(pingPeriodMs, pongDeadlineMs)
+}
+
+function startCopyHeartbeat(
+  socket: HeartbeatWebSocket,
+  reject: (error: Error) => void,
+  isComplete: () => boolean
+): WebSocketHeartbeat {
+  const heartbeat = createWebSocketHeartbeat()
+  socket.once('error', reject)
+  socket.once('close', () => {
+    if (!isComplete()) {
+      reject(new Error('Copy WebSocket closed before completion'))
+    }
+  })
+  heartbeat.start(socket, reject)
+  return heartbeat
+}
+
 export async function execPodStep(
   command: string[],
   podName: string,
@@ -260,20 +291,7 @@ export async function execPodStep(
 
   command = fixArgs(command)
 
-  const DEFAULT_PING_PERIOD_MS = 5000
-  const pingPeriodMs = parsePositiveMsEnv(
-    process.env.ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS,
-    DEFAULT_PING_PERIOD_MS
-  )
-  const pongDeadlineMs = parsePositiveMsEnv(
-    process.env.ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS,
-    pingPeriodMs * 12 + 1000
-  )
-  core.debug(
-    `[execPodStep] Heartbeat config: pingPeriodMs=${pingPeriodMs}, pongDeadlineMs=${pongDeadlineMs}`
-  )
-
-  const heartbeat = new WebSocketHeartbeat(pingPeriodMs, pongDeadlineMs)
+  const heartbeat = createWebSocketHeartbeat()
 
   return new Promise<number>((resolve, reject) => {
     core.debug('[execPodStep] About to call exec.exec')
@@ -390,34 +408,53 @@ export async function execCalculateOutputHashSorted(
     }
   })
 
-  await new Promise<void>((resolve, reject) => {
-    exec
-      .exec(
-        namespace(),
-        podName,
-        containerName,
-        command,
-        outputWriter, // capture stdout
-        process.stderr,
-        null,
-        false /* tty */,
-        resp => {
-          core.debug(`internalExecOutput response: ${JSON.stringify(resp)}`)
-          if (resp.status === 'Success') {
-            resolve()
-          } else {
-            core.debug(
-              JSON.stringify({
-                message: resp?.message,
-                details: resp?.details
-              })
-            )
-            reject(new Error(resp?.message || 'internalExecOutput failed'))
+  let socket: HeartbeatWebSocket | undefined
+  let heartbeat: WebSocketHeartbeat | undefined
+  let completed = false
+  try {
+    await new Promise<void>((resolve, reject) => {
+      exec
+        .exec(
+          namespace(),
+          podName,
+          containerName,
+          command,
+          outputWriter, // capture stdout
+          process.stderr,
+          null,
+          false /* tty */,
+          resp => {
+            completed = true
+            heartbeat?.stop()
+            core.debug(`internalExecOutput response: ${JSON.stringify(resp)}`)
+            if (resp.status === 'Success') {
+              resolve()
+            } else {
+              core.debug(
+                JSON.stringify({
+                  message: resp?.message,
+                  details: resp?.details
+                })
+              )
+              reject(new Error(resp?.message || 'internalExecOutput failed'))
+            }
           }
-        }
-      )
-      .catch(e => reject(e))
-  })
+        )
+        .then(ws => {
+          socket = ws
+          if (completed) {
+            ws.close()
+          } else {
+            heartbeat = startCopyHeartbeat(ws, reject, () => completed)
+          }
+        })
+        .catch(reject)
+    })
+  } finally {
+    completed = true
+    heartbeat?.stop()
+    socket?.close()
+  }
 
   outputWriter.end()
 
@@ -489,30 +526,50 @@ export async function execCpToPod(
       ]
       const readStream = tar.pack(runnerPath)
       const errStream = new WritableStreamBuffer()
-      await new Promise((resolve, reject) => {
-        exec
-          .exec(
-            namespace(),
-            podName,
-            JOB_CONTAINER_NAME,
-            command,
-            null,
-            errStream,
-            readStream,
-            false,
-            async status => {
-              if (errStream.size()) {
-                reject(
-                  new Error(
-                    `Error from execCpToPod - status: ${status.status}, details: \n ${errStream.getContentsAsString()}`
+      let completed = false
+      let heartbeat: WebSocketHeartbeat | undefined
+      let socket: HeartbeatWebSocket | undefined
+      try {
+        await new Promise((resolve, reject) => {
+          exec
+            .exec(
+              namespace(),
+              podName,
+              JOB_CONTAINER_NAME,
+              command,
+              null,
+              errStream,
+              readStream,
+              false,
+              status => {
+                completed = true
+                heartbeat?.stop()
+                if (errStream.size()) {
+                  reject(
+                    new Error(
+                      `Error from execCpToPod - status: ${status.status}, details: \n ${errStream.getContentsAsString()}`
+                    )
                   )
-                )
+                }
+                resolve(status)
               }
-              resolve(status)
-            }
-          )
-          .catch(e => reject(e))
-      })
+            )
+            .then(ws => {
+              socket = ws
+              if (completed) {
+                ws.close()
+              } else {
+                heartbeat = startCopyHeartbeat(ws, reject, () => completed)
+              }
+            })
+            .catch(reject)
+        })
+      } finally {
+        completed = true
+        heartbeat?.stop()
+        readStream.destroy()
+        socket?.close()
+      }
       break
     } catch (error) {
       core.debug(`cpToPod: Attempt ${attempt + 1} failed: ${error}`)
@@ -586,6 +643,8 @@ export async function execCpFromPod(
       const writerStream = tar.extract(parentRunnerPath)
       const errStream = new WritableStreamBuffer()
       let socket: Awaited<ReturnType<k8s.Exec['exec']>> | undefined
+      let heartbeat: WebSocketHeartbeat | undefined
+      let completed = false
       try {
         await Promise.all([
           finished(writerStream, { readable: false, cleanup: true }),
@@ -601,6 +660,8 @@ export async function execCpFromPod(
                 null,
                 false,
                 status => {
+                  completed = true
+                  heartbeat?.stop()
                   if (status.status !== 'Success' || errStream.size()) {
                     reject(
                       new Error(
@@ -616,12 +677,20 @@ export async function execCpFromPod(
                 socket = ws
                 if (writerStream.destroyed) {
                   socket?.close()
+                } else if (!completed) {
+                  heartbeat = startCopyHeartbeat(
+                    socket,
+                    reject,
+                    () => completed
+                  )
                 }
               })
               .catch(reject)
           })
         ])
       } finally {
+        completed = true
+        heartbeat?.stop()
         writerStream.destroy()
         socket?.close()
       }
