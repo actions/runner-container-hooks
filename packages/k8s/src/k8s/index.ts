@@ -283,7 +283,8 @@ export async function execPodStep(
   command: string[],
   podName: string,
   containerName: string,
-  stdin?: stream.Readable
+  stdin?: stream.Readable,
+  signal?: AbortSignal
 ): Promise<number> {
   const exec = new k8s.Exec(kc)
   core.debug(
@@ -383,6 +384,20 @@ export async function execPodStep(
           settled = true
           reject(err)
         })
+        const abort = (): void => {
+          if (settled) {
+            return
+          }
+          settled = true
+          heartbeat.stop()
+          websocket.close()
+          reject(new Error('exec aborted by the caller'))
+        }
+        if (signal?.aborted) {
+          abort()
+        } else {
+          signal?.addEventListener('abort', abort, { once: true })
+        }
         // Kept so the rejection below names why the stream went away.
         let lastError: unknown
         websocket.on('error', err => {
@@ -456,17 +471,18 @@ export async function stopJobContainerProcesses(
   timeoutMs = (graceSeconds + 20) * 1000
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
+  const controller = new AbortController()
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new Error(`timed out after ${timeoutMs}ms stopping job processes`)
-        ),
-      timeoutMs
-    )
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error(`timed out after ${timeoutMs}ms stopping job processes`))
+    }, timeoutMs)
   })
   try {
-    await Promise.race([stopProcessesInPod(podName, graceSeconds), timeout])
+    await Promise.race([
+      stopProcessesInPod(podName, graceSeconds, controller.signal),
+      timeout
+    ])
   } finally {
     clearTimeout(timer)
   }
@@ -474,7 +490,8 @@ export async function stopJobContainerProcesses(
 
 async function stopProcessesInPod(
   podName: string,
-  graceSeconds: number
+  graceSeconds: number,
+  signal: AbortSignal
 ): Promise<void> {
   let pod: k8s.V1Pod
   try {
@@ -507,10 +524,15 @@ async function stopProcessesInPod(
       'job pod sets shareProcessNamespace or hostPID, so its processes cannot be stopped without signalling other containers'
     )
   }
+  if (signal.aborted) {
+    return
+  }
   await execPodStep(
     ['sh', '-c', stopProcessesScript(graceSeconds)],
     podName,
-    JOB_CONTAINER_NAME
+    JOB_CONTAINER_NAME,
+    undefined,
+    signal
   )
 }
 

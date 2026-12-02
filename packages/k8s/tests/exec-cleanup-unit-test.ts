@@ -664,15 +664,30 @@ describe('cleanup stops job processes before deleting pods', () => {
     jest
       .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
       .mockResolvedValue(runningJobPod())
-    let socket: EventEmitter | undefined
-    stubExec(ws => {
-      socket = ws
-    })
+    const close = jest.fn()
+    stubExec(ws => Object.assign(ws, { close }))
 
     await expect(
       stopJobContainerProcesses('runner-abc-workflow', 0, 50)
     ).rejects.toThrow('timed out after 50ms stopping job processes')
-    // Settle the abandoned exec so its heartbeat stops with the test.
-    socket?.emit('close', 1006, Buffer.from(''))
+    expect(close).toHaveBeenCalled()
+  })
+
+  it('does not open an exec when the pod read returns after the timeout', async () => {
+    jest
+      .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
+      .mockImplementation(
+        async () =>
+          new Promise(resolve =>
+            setTimeout(() => resolve(runningJobPod()), 100)
+          )
+      )
+    const exec = jest.spyOn(k8s.Exec.prototype, 'exec')
+
+    await expect(
+      stopJobContainerProcesses('runner-abc-workflow', 0, 50)
+    ).rejects.toThrow('timed out after 50ms stopping job processes')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(exec).not.toHaveBeenCalled()
   })
 })
