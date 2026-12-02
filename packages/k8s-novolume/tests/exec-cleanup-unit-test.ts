@@ -12,6 +12,7 @@ import {
   isPodContainerAlpine,
   stopJobContainerProcesses
 } from '../src/k8s'
+import { WebSocketHeartbeat } from '../src/k8s/heartbeat'
 import { stopProcessesScript } from '../src/k8s/utils'
 
 // Unit tests that stub the Kubernetes client, so they need no cluster.
@@ -324,6 +325,15 @@ describe('stopProcessesScript', () => {
       10,
       'mkdir "$ROOT/$$" && echo "$$ (sh) S 1 1 1" > "$ROOT/$$/stat"'
     )
+    expect(calls).toEqual([])
+    expect(stdout).toBe('')
+  })
+
+  it('skips a process whose stat line is empty', () => {
+    proc(1, 'tail', 'S')
+    fs.mkdirSync(path.join(root, '42'))
+    fs.writeFileSync(path.join(root, '42', 'stat'), '\n')
+    const { stdout, calls } = run(10)
     expect(calls).toEqual([])
     expect(stdout).toBe('')
   })
@@ -661,10 +671,30 @@ describe('cleanup stops job processes before deleting pods', () => {
       .mockResolvedValue(runningJobPod())
     const close = jest.fn()
     stubExec(ws => Object.assign(ws, { close }))
+    const stop = jest.spyOn(WebSocketHeartbeat.prototype, 'stop')
 
     await expect(
       stopJobContainerProcesses('runner-abc-workflow', 0, 50)
     ).rejects.toThrow('timed out after 50ms stopping job processes')
+    expect(close).toHaveBeenCalled()
+    expect(stop).toHaveBeenCalled()
+  })
+
+  it('closes the exec socket that arrives after the timeout', async () => {
+    jest
+      .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
+      .mockResolvedValue(runningJobPod())
+    const close = jest.fn()
+    jest.spyOn(k8s.Exec.prototype, 'exec').mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      return Object.assign(new EventEmitter(), { close }) as never
+    })
+
+    await expect(
+      stopJobContainerProcesses('runner-abc-workflow', 0, 50)
+    ).rejects.toThrow('timed out after 50ms stopping job processes')
+    expect(close).not.toHaveBeenCalled()
+    await new Promise(resolve => setTimeout(resolve, 100))
     expect(close).toHaveBeenCalled()
   })
 
