@@ -481,7 +481,7 @@ async function stopProcessesInPod(
   try {
     pod = await getPodByName(podName)
   } catch (err) {
-    if ((err as { code?: unknown })?.code === 404) {
+    if (err instanceof k8s.ApiException && err.code === 404) {
       core.debug('stopJobContainerProcesses: job pod not found')
       return
     }

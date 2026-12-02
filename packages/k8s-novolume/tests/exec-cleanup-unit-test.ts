@@ -434,6 +434,23 @@ describe('cleanup stops job processes before deleting pods', () => {
     expect(calls).toEqual(['listPods', 'deletePod'])
   })
 
+  it('still deletes the pod when the stop fails with a value that is not an Error', async () => {
+    const calls: string[] = []
+    jest
+      .spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod')
+      .mockRejectedValue(Symbol('boom'))
+    stubPrune(calls)
+    const warning = jest
+      .spyOn(core, 'warning')
+      .mockImplementation(() => undefined)
+
+    await expect(cleanupJob()).resolves.toBeUndefined()
+    expect(warning).toHaveBeenCalledWith(
+      'Failed to stop processes in the job container before cleanup: Symbol(boom)'
+    )
+    expect(calls).toEqual(['listPods', 'deletePod'])
+  })
+
   it('skips the exec when the job container is not running', async () => {
     const calls: string[] = []
     jest.spyOn(k8s.CoreV1Api.prototype, 'readNamespacedPod').mockResolvedValue({

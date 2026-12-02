@@ -5,6 +5,7 @@ import {
   pruneSecrets,
   stopJobContainerProcesses
 } from '../k8s'
+import { formatError } from '../k8s/utils'
 import { getJobPodName } from './constants'
 
 export async function cleanupJob(): Promise<void> {
@@ -14,8 +15,9 @@ export async function cleanupJob(): Promise<void> {
   try {
     await stopJobContainerProcesses(getJobPodName())
   } catch (err) {
+    // Pruning still runs. A failed stop loses the ordering but leaks no pods.
     core.warning(
-      `Failed to stop processes in the job container before cleanup: ${err}`
+      `Failed to stop processes in the job container before cleanup: ${formatError(err)}`
     )
   }
   // Stop Job controllers and their pods before pruning standalone pods.
