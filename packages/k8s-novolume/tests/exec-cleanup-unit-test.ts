@@ -87,6 +87,13 @@ describe('execPodStep exit status', () => {
     )
   })
 
+  it('names the close reason when the stream closes with one', async () => {
+    stubExec(ws => ws.emit('close', 1011, Buffer.from('internal error')))
+    await expect(execPodStep(['sleep', '100'], 'pod', 'job')).rejects.toThrow(
+      /closed \(code 1011, internal error\) before the command reported an exit status/
+    )
+  })
+
   it('rejects when the exec connection cannot be opened', async () => {
     jest
       .spyOn(k8s.Exec.prototype, 'exec')
@@ -190,15 +197,23 @@ describe('stopProcessesScript', () => {
   // functions stand in for kill and sleep, so nothing on this machine is
   // signalled. TERM ends a process unless it has "ignores-term", KILL ends
   // it unless it has "survives-kill", and neither reaches PID 1 or a process
-  // with "unsignalable".
+  // with "unsignalable". A process with "vanishes" cannot be signalled and
+  // exits at its second kill -0 check.
   const stubs = [
     'kill() {',
     '  echo "kill $*" >> "$LOG"',
     '  case "$1" in',
-    '    -0) [ -d "$ROOT/$2" ] && [ ! -e "$ROOT/$2/unsignalable" ] ;;',
+    '    -0)',
+    '      if [ -e "$ROOT/$2/vanishes" ]; then',
+    '        if [ -e "$ROOT/$2/checked" ]; then rm -rf "${ROOT:?}/$2"',
+    '        else : > "$ROOT/$2/checked"; fi',
+    '        return 1',
+    '      fi',
+    '      [ -d "$ROOT/$2" ] && [ ! -e "$ROOT/$2/unsignalable" ] ;;',
     '    -TERM|-KILL)',
     '      for d in "$ROOT"/[0-9]*; do',
     '        [ "${d##*/}" = 1 ] && continue',
+    '        [ "${d##*/}" = "$$" ] && continue',
     '        [ -e "$d/unsignalable" ] && continue',
     '        [ "$1" = -TERM ] && [ -e "$d/ignores-term" ] && continue',
     '        [ "$1" = -KILL ] && [ -e "$d/survives-kill" ] && continue',
@@ -230,10 +245,16 @@ describe('stopProcessesScript', () => {
     }
   }
 
-  function run(graceSeconds: number): { stdout: string; calls: string[] } {
+  function run(
+    graceSeconds: number,
+    prelude = ''
+  ): { stdout: string; calls: string[] } {
     const result = spawnSync(
       'sh',
-      ['-c', `${stubs}\n${stopProcessesScript(graceSeconds, root)}`],
+      [
+        '-c',
+        `${stubs}\n${prelude}\n${stopProcessesScript(graceSeconds, root)}`
+      ],
       {
         env: { PATH: process.env.PATH, ROOT: root, LOG: log },
         encoding: 'utf8'
@@ -260,6 +281,24 @@ describe('stopProcessesScript', () => {
     expect(calls).toEqual([])
     expect(stdout).toBe('')
     expect(fs.existsSync(path.join(root, '1'))).toBe(true)
+  })
+
+  it('does not count its own shell as a process left running', () => {
+    proc(1, 'tail', 'S')
+    const { stdout, calls } = run(
+      10,
+      'mkdir "$ROOT/$$" && echo "$$ (sh) S 1 1 1" > "$ROOT/$$/stat"'
+    )
+    expect(calls).toEqual([])
+    expect(stdout).toBe('')
+  })
+
+  it('does not print a process that exits between the scan and the signal check', () => {
+    proc(1, 'tail', 'S')
+    proc(42, 'node', 'S', 'vanishes')
+    const { stdout, calls } = run(10)
+    expect(calls).toEqual([])
+    expect(stdout).toBe('')
   })
 
   it('sends SIGTERM and stops once the processes exit', () => {
