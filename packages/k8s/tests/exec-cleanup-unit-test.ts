@@ -129,6 +129,15 @@ describe('isPodContainerAlpine', () => {
       /before the command reported an exit status/
     )
   })
+
+  it('rejects when the exec connection cannot be opened', async () => {
+    jest
+      .spyOn(k8s.Exec.prototype, 'exec')
+      .mockRejectedValue(new Error('connect ECONNREFUSED'))
+    await expect(isPodContainerAlpine('pod', 'job')).rejects.toThrow(
+      'connect ECONNREFUSED'
+    )
+  })
 })
 
 describe('exit guard', () => {

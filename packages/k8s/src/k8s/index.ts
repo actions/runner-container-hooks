@@ -275,8 +275,8 @@ async function waitForDeletion(
   }
 }
 
-export class ExecStreamClosedError extends Error {
-  name = 'ExecStreamClosedError'
+export class ExecFailureStatusError extends Error {
+  name = 'ExecFailureStatusError'
 }
 
 export async function execPodStep(
@@ -366,7 +366,9 @@ export async function execPodStep(
               `[execPodStep] Failure: ${JSON.stringify({ message: resp?.message, details: resp?.details })}`
             )
             await closeWebSocket()
-            reject(new Error(resp?.message || 'execPodStep failed'))
+            reject(
+              new ExecFailureStatusError(resp?.message || 'execPodStep failed')
+            )
           }
         }
       )
@@ -393,7 +395,7 @@ export async function execPodStep(
           }
           settled = true
           reject(
-            new ExecStreamClosedError(
+            new Error(
               `exec stream closed (code ${code}${
                 reason?.length ? `, ${reason}` : ''
               }${
@@ -911,11 +913,10 @@ export async function isPodContainerAlpine(
       containerName
     )
   } catch (err) {
-    // A closed stream reported no exit status, so the image is still unknown.
-    if (err instanceof ExecStreamClosedError) {
+    // Without a failure status from the check, the image is still unknown.
+    if (!(err instanceof ExecFailureStatusError)) {
       throw err
     }
-    // The check exits 1 when the release file does not name alpine.
     isAlpine = false
   }
 
