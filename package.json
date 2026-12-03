@@ -1,6 +1,6 @@
 {
   "name": "hooks",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Four projects are included - k8s: a kubernetes hook implementation that spins up pods dynamically to run a job, sharing the runner's workspace through a volume - k8s-novolume: a kubernetes hook implementation that spins up pods dynamically to run a job, copying the runner's workspace into the job pod instead of relying on a shared volume - docker: A hook implementation of the runner's docker implementation  - A hook lib, which contains shared typescript definitions and utilities that the other packages consume",
   "main": "",
   "directories": {

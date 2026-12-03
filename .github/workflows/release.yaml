@@ -6,6 +6,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,7 +21,7 @@ jobs:
           node-version: 24
           cache: npm
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Bootstrap the packages
         run: npm run bootstrap
@@ -33,25 +37,36 @@ jobs:
             const fs = require('fs');
             return require('./package.json').version
 
+      - name: Check the release does not already exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "v${{ steps.releaseVersion.outputs.result }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release v${{ steps.releaseVersion.outputs.result }} already exists. Bump the version in package.json before releasing."
+            exit 1
+          fi
+
       - name: Zip up releases
         run: |
-          zip -r -j actions-runner-hooks-docker-${{ steps.releaseVersion.outputs.result }}.zip packages/docker/dist
-          zip -r -j actions-runner-hooks-k8s-${{ steps.releaseVersion.outputs.result }}.zip packages/k8s/dist
-          zip -r -j actions-runner-hooks-k8s-novolume-${{ steps.releaseVersion.outputs.result }}.zip packages/k8s-novolume/dist
+          set -euo pipefail
+          for name in docker k8s k8s-novolume; do
+            zip -r -j "actions-runner-hooks-${name}-${{ steps.releaseVersion.outputs.result }}.zip" "packages/${name}/dist"
+            unzip -t "actions-runner-hooks-${name}-${{ steps.releaseVersion.outputs.result }}.zip" >/dev/null
+          done
 
       - name: Calculate SHA
         id: sha
         shell: bash
         run: |
-          sha_docker=$(sha256sum actions-runner-hooks-docker-${{ steps.releaseVersion.outputs.result }}.zip | awk '{print $1}')
-          echo "Docker SHA: $sha_docker"
-          echo "docker-sha=$sha_docker" >> $GITHUB_OUTPUT
-          sha_k8s=$(sha256sum actions-runner-hooks-k8s-${{ steps.releaseVersion.outputs.result }}.zip | awk '{print $1}')
-          echo "K8s SHA: $sha_k8s"
-          echo "k8s-sha=$sha_k8s" >> $GITHUB_OUTPUT
-          sha_k8s_novolume=$(sha256sum actions-runner-hooks-k8s-novolume-${{ steps.releaseVersion.outputs.result }}.zip | awk '{print $1}')
-          echo "K8s novolume SHA: $sha_k8s_novolume"
-          echo "k8s-novolume-sha=$sha_k8s_novolume" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          for name in docker k8s k8s-novolume; do
+            file="actions-runner-hooks-${name}-${{ steps.releaseVersion.outputs.result }}.zip"
+            sha=$(sha256sum "$file" | awk '{print $1}')
+            echo "${name} SHA: $sha"
+            echo "${name}-sha=$sha" >> "$GITHUB_OUTPUT"
+            sha256sum "$file" > "${file}.sha256"
+          done
 
       - name: Create release notes
         id: releaseNotes
@@ -59,10 +74,32 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            var releaseNotes = fs.readFileSync('${{ github.workspace }}/releaseNotes.md', 'utf8').replace(/<HOOK_VERSION>/g, '${{ steps.releaseVersion.outputs.result }}')
-            releaseNotes = releaseNotes.replace(/<DOCKER_SHA>/g, '${{ steps.sha.outputs.docker-sha }}')
-            releaseNotes = releaseNotes.replace(/<K8S_NOVOLUME_SHA>/g, '${{ steps.sha.outputs.k8s-novolume-sha }}')
-            releaseNotes = releaseNotes.replace(/<K8S_SHA>/g, '${{ steps.sha.outputs.k8s-sha }}')
+            const version = '${{ steps.releaseVersion.outputs.result }}';
+            const shas = {
+              docker: '${{ steps.sha.outputs.docker-sha }}',
+              k8s: '${{ steps.sha.outputs.k8s-sha }}',
+              'k8s-novolume': '${{ steps.sha.outputs.k8s-novolume-sha }}'
+            };
+            var releaseNotes = fs.readFileSync('${{ github.workspace }}/releaseNotes.md', 'utf8').replace(/<HOOK_VERSION>/g, version)
+            releaseNotes = releaseNotes.replace(/<DOCKER_SHA>/g, shas.docker)
+            releaseNotes = releaseNotes.replace(/<K8S_NOVOLUME_SHA>/g, shas['k8s-novolume'])
+            releaseNotes = releaseNotes.replace(/<K8S_SHA>/g, shas.k8s)
+            const unresolved = releaseNotes.match(/<[A-Z][A-Z0-9_]*>/g)
+            if (unresolved) {
+              core.setFailed(`releaseNotes.md has unresolved placeholders: ${unresolved.join(', ')}`)
+              return
+            }
+            for (const name of ['docker', 'k8s', 'k8s-novolume']) {
+              const archive = `actions-runner-hooks-${name}-${version}.zip`
+              if (!releaseNotes.includes(archive)) {
+                core.setFailed(`releaseNotes.md does not mention ${archive}`)
+                return
+              }
+              if (!/^[0-9a-f]{64}$/.test(shas[name]) || !releaseNotes.includes(shas[name])) {
+                core.setFailed(`releaseNotes.md does not include a valid SHA-256 for ${archive}`)
+                return
+              }
+            }
             console.log(releaseNotes)
             fs.writeFileSync('${{ github.workspace }}/finalReleaseNotes.md', releaseNotes);
 
@@ -70,11 +107,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           gh release create v${{ steps.releaseVersion.outputs.result }} \
             --title "v${{ steps.releaseVersion.outputs.result }}" \
             --repo ${{ github.repository }} \
             --notes-file ${{ github.workspace }}/finalReleaseNotes.md \
             --latest \
             ${{ github.workspace }}/actions-runner-hooks-k8s-${{ steps.releaseVersion.outputs.result }}.zip \
+            ${{ github.workspace }}/actions-runner-hooks-k8s-${{ steps.releaseVersion.outputs.result }}.zip.sha256 \
             ${{ github.workspace }}/actions-runner-hooks-k8s-novolume-${{ steps.releaseVersion.outputs.result }}.zip \
-            ${{ github.workspace }}/actions-runner-hooks-docker-${{ steps.releaseVersion.outputs.result }}.zip
+            ${{ github.workspace }}/actions-runner-hooks-k8s-novolume-${{ steps.releaseVersion.outputs.result }}.zip.sha256 \
+            ${{ github.workspace }}/actions-runner-hooks-docker-${{ steps.releaseVersion.outputs.result }}.zip \
+            ${{ github.workspace }}/actions-runner-hooks-docker-${{ steps.releaseVersion.outputs.result }}.zip.sha256

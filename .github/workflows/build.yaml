@@ -21,6 +21,19 @@ jobs:
         name: Log Node and npm versions
       - run: npm ci
         name: Install dependencies
+      - name: Check package version matches lockfile
+        run: |
+          node - <<'NODE'
+          const pkg = require('./package.json')
+          const lock = require('./package-lock.json')
+          const versions = [lock.version, lock.packages[''].version]
+          for (const version of versions) {
+            if (version !== pkg.version) {
+              console.error(`::error::package-lock.json version is ${version}, expected ${pkg.version}`)
+              process.exit(1)
+            }
+          }
+          NODE
       - run: npm run bootstrap
         name: Bootstrap the packages
       - run: npm run build-all
