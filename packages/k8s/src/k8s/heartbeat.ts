@@ -17,6 +17,7 @@ export function parsePositiveMsEnv(
 }
 
 export class WebSocketHeartbeat {
+  private active = false
   private pingInterval: ReturnType<typeof setInterval> | null = null
   private pongTimeout: ReturnType<typeof setTimeout> | null = null
   private lastHeartbeatLog = 0
@@ -37,6 +38,7 @@ export class WebSocketHeartbeat {
   }
 
   stop(): void {
+    this.active = false
     if (this.shouldLog()) {
       core.debug('[Heartbeat] stopping heartbeat')
     }
@@ -51,6 +53,7 @@ export class WebSocketHeartbeat {
   }
 
   start(ws: HeartbeatWebSocket, reject: (err: Error) => void): void {
+    this.active = true
     core.debug(
       `[Heartbeat] Starting with period=${this.pingPeriodMs}ms, deadline=${this.pongDeadlineMs}ms`
     )
@@ -62,6 +65,9 @@ export class WebSocketHeartbeat {
         this.pongTimeout = null
       }
       this.pongTimeout = setTimeout(() => {
+        if (!this.active) {
+          return
+        }
         core.warning(
           `[Heartbeat] No pong received in ${this.pongDeadlineMs}ms, closing stale connection`
         )
@@ -84,6 +90,9 @@ export class WebSocketHeartbeat {
     let deadlineArmed = false
 
     ws.on('pong', () => {
+      if (!this.active) {
+        return
+      }
       if (this.shouldLog()) {
         core.debug('[Heartbeat] Pong received')
       }
@@ -104,6 +113,9 @@ export class WebSocketHeartbeat {
 
     // WebSocket readyState: 0 = CONNECTING, 1 = OPEN, 2 = CLOSING, 3 = CLOSED
     this.pingInterval = setInterval(() => {
+      if (!this.active) {
+        return
+      }
       if (ws.readyState === 0) {
         // Still connecting — skip this tick but keep the interval alive
         return

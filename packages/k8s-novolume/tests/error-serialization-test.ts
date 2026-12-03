@@ -37,7 +37,7 @@ jest.mock('@kubernetes/client-node', () => {
 
 jest.mock('tar-fs', () => ({
   default: {
-    pack: jest.fn().mockReturnValue({ pipe: jest.fn() }),
+    pack: jest.fn().mockReturnValue({ pipe: jest.fn(), destroy: jest.fn() }),
     extract: jest.fn()
   },
   __esModule: true
@@ -52,17 +52,29 @@ jest.mock('../src/k8s/utils', () => {
 })
 
 import {
+  execCalculateOutputHashSorted,
   execCpToPod,
   execCpFromPod,
   waitForJobToComplete,
   waitForPodPhases
 } from '../src/k8s'
 import { PodPhase } from '../src/k8s/utils'
+import * as core from '@actions/core'
+import { EventEmitter } from 'events'
 import { Writable } from 'stream'
 import tar from 'tar-fs'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+
+class MockCopyWebSocket extends EventEmitter {
+  readyState = 1
+  ping = jest.fn()
+  close = jest.fn(() => {
+    this.readyState = 3
+    process.nextTick(() => this.emit('close'))
+  })
+}
 
 describe('error serialization', () => {
   beforeEach(() => {
@@ -149,7 +161,7 @@ describe('error serialization', () => {
               .on('error', error => stdout.destroy(error))
               .on('end', () => status({ status: 'Success' }))
               .pipe(stdout)
-            return { close: jest.fn() }
+            return new MockCopyWebSocket()
           }
         )
 
@@ -296,6 +308,191 @@ describe('error serialization', () => {
       await expect(
         execCpFromPod('test-pod', '/workspace/output', '/tmp/dst')
       ).rejects.toThrow('execCpFromPod failed after 30 attempts: 42')
+    })
+  })
+
+  describe('copy heartbeats', () => {
+    const originalPeriod = process.env.ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS
+    const originalDeadline = process.env.ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS
+
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
+      process.env.ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS = '10'
+      process.env.ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS = '20'
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      if (originalPeriod === undefined) {
+        delete process.env.ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS
+      } else {
+        process.env.ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS = originalPeriod
+      }
+      if (originalDeadline === undefined) {
+        delete process.env.ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS
+      } else {
+        process.env.ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS = originalDeadline
+      }
+    })
+
+    it.each([
+      ['to', async () => execCpToPod('test-pod', '/tmp/src', '/workspace')],
+      [
+        'from',
+        async () => execCpFromPod('test-pod', '/workspace/output', '/tmp/dst')
+      ]
+    ])('retries a stalled copy %s the pod', async (_direction, copy) => {
+      const socket = new MockCopyWebSocket()
+      mockExec
+        .mockResolvedValueOnce(socket)
+        .mockRejectedValue(new Error('retry refused'))
+
+      const result = copy().catch(error => error)
+      await jest.advanceTimersByTimeAsync(31)
+
+      expect(socket.ping).toHaveBeenCalled()
+      expect(socket.close).toHaveBeenCalled()
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('No pong received')
+      )
+      expect(mockExec).toHaveBeenCalledTimes(30)
+      expect((await result).message).toContain('retry refused')
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('stops the upload heartbeat after a successful transfer', async () => {
+      const socket = new MockCopyWebSocket()
+      const source = fs.mkdtempSync(path.join(os.tmpdir(), 'novolume-upload-'))
+      let finishTransfer = (): void => {
+        throw new Error('transfer has not started')
+      }
+      mockExec
+        .mockImplementationOnce(
+          async (
+            _namespace,
+            _pod,
+            _container,
+            _command,
+            _stdout,
+            _stderr,
+            _stdin,
+            _tty,
+            status
+          ) => {
+            finishTransfer = () => status({ status: 'Success' })
+            return socket
+          }
+        )
+        .mockImplementationOnce(
+          async (
+            _namespace,
+            _pod,
+            _container,
+            _command,
+            _stdout,
+            _stderr,
+            _stdin,
+            _tty,
+            status
+          ) => {
+            status({ status: 'Success' })
+            return new MockCopyWebSocket()
+          }
+        )
+
+      try {
+        const copying = execCpToPod('test-pod', source, '/workspace')
+        await jest.advanceTimersByTimeAsync(10)
+        expect(socket.ping).toHaveBeenCalled()
+        socket.emit('pong')
+        await jest.advanceTimersByTimeAsync(15)
+        expect(socket.close).not.toHaveBeenCalled()
+
+        finishTransfer()
+        await copying
+        const pingCount = socket.ping.mock.calls.length
+        await jest.advanceTimersByTimeAsync(100)
+        expect(socket.ping).toHaveBeenCalledTimes(pingCount)
+        expect(jest.getTimerCount()).toBe(0)
+      } finally {
+        fs.rmSync(source, { recursive: true, force: true })
+      }
+    })
+
+    it('stops the download heartbeat after a successful transfer', async () => {
+      const socket = new MockCopyWebSocket()
+      let finishTransfer = (): void => {
+        throw new Error('transfer has not started')
+      }
+      let finishExtraction: (error?: Error | null) => void = () => {
+        throw new Error('extraction has not started')
+      }
+      const extractionStarted = new Promise<void>(resolve => {
+        jest.mocked(tar.extract).mockImplementation(
+          () =>
+            new Writable({
+              final(callback) {
+                finishExtraction = callback
+                resolve()
+              }
+            })
+        )
+      })
+      mockExec.mockImplementationOnce(
+        async (
+          _namespace,
+          _pod,
+          _container,
+          _command,
+          stdout,
+          _stderr,
+          _stdin,
+          _tty,
+          status
+        ) => {
+          finishTransfer = () => {
+            stdout.end()
+            status({ status: 'Success' })
+          }
+          return socket
+        }
+      )
+
+      const copying = execCpFromPod('test-pod', '/workspace/output', '/tmp/dst')
+      await jest.advanceTimersByTimeAsync(10)
+      expect(socket.ping).toHaveBeenCalled()
+
+      finishTransfer()
+      await extractionStarted
+      socket.emit('pong')
+      await jest.advanceTimersByTimeAsync(30)
+      expect(socket.close).not.toHaveBeenCalled()
+      expect(mockExec).toHaveBeenCalledTimes(1)
+
+      finishExtraction()
+      await copying
+      await jest.advanceTimersByTimeAsync(100)
+      expect(socket.close).toHaveBeenCalled()
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('times out a stalled remote copy-verification command', async () => {
+      const socket = new MockCopyWebSocket()
+      mockExec.mockResolvedValue(socket)
+
+      const verification = execCalculateOutputHashSorted('test-pod', 'job', [
+        'sh',
+        '-c',
+        'true'
+      ]).catch(error => error)
+      await jest.advanceTimersByTimeAsync(31)
+
+      expect(socket.ping).toHaveBeenCalled()
+      expect(socket.close).toHaveBeenCalled()
+      expect((await verification).message).toContain(
+        'WebSocket heartbeat timeout'
+      )
+      expect(jest.getTimerCount()).toBe(0)
     })
   })
 
