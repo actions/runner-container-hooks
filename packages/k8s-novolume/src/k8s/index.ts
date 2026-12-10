@@ -27,6 +27,7 @@ import {
 } from './utils'
 import * as shlex from 'shlex'
 import { parsePositiveMsEnv, WebSocketHeartbeat } from './heartbeat'
+import { pausingWriter } from './backpressure'
 import type { HeartbeatWebSocket } from './heartbeat'
 
 const kc = new k8s.KubeConfig()
@@ -655,7 +656,9 @@ export async function execCpFromPod(
                 podName,
                 JOB_CONTAINER_NAME,
                 command,
-                writerStream,
+                // the workspace can be far larger than the runner container's memory: pause the
+                // socket while tar-fs catches up instead of buffering what it has not written yet
+                pausingWriter(writerStream, () => socket),
                 errStream,
                 null,
                 false,
