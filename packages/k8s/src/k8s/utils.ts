@@ -512,3 +512,61 @@ export function formatError(err: unknown): string {
   // (which would quote strings and refuse to handle symbols).
   return String(err)
 }
+
+const RETRYABLE_NETWORK_ERROR =
+  /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|EAI_AGAIN|socket hang up|timed out/i
+
+function httpStatus(err: unknown): number | undefined {
+  const code = (err as { code?: unknown })?.code
+  return typeof code === 'number' ? code : undefined
+}
+
+function isRetryable(err: unknown): boolean {
+  const status = httpStatus(err)
+  if (status !== undefined) {
+    return status === 429 || status >= 500
+  }
+  const code = (err as { code?: unknown })?.code
+  return RETRYABLE_NETWORK_ERROR.test(
+    `${typeof code === 'string' ? code : ''} ${formatError(err)}`
+  )
+}
+
+// Creates a resource with a fixed name. A request that hangs or drops its
+// connection may still have reached the API server, so a retry that gets a
+// 409 Conflict reads the existing resource instead of failing.
+export async function createWithRetry<T>(
+  create: () => Promise<T>,
+  readExisting: () => Promise<T>,
+  { attempts = 4, timeoutMs = 30_000, backoffMs = 2_000 } = {}
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        create(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`request timed out after ${timeoutMs}ms`)),
+            timeoutMs
+          )
+        })
+      ])
+    } catch (err) {
+      if (attempt > 1 && httpStatus(err) === 409) {
+        return await readExisting()
+      }
+      if (attempt >= attempts || !isRetryable(err)) {
+        throw new Error(
+          `${formatError(err)} (attempt ${attempt} of ${attempts})`
+        )
+      }
+      core.warning(
+        `attempt ${attempt} of ${attempts} failed, retrying: ${formatError(err)}`
+      )
+      await sleep(backoffMs * 2 ** (attempt - 1))
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}

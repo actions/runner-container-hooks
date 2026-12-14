@@ -9,6 +9,11 @@ export async function runScriptStep(
   args: RunScriptStepArgs,
   state
 ): Promise<void> {
+  if (!state?.jobPod) {
+    throw new Error(
+      'job pod was not created; see the error of the "Initialize containers" step'
+    )
+  }
   const { entryPoint, entryPointArgs, environmentVariables } = args
   const { containerPath, runnerPath } = writeEntryPointScript(
     args.workingDirectory,

@@ -19,7 +19,8 @@ import {
   useRwoRequiredAffinity,
   ensureRequiredNodeAffinity,
   nodeNameRequirement,
-  fixArgs
+  fixArgs,
+  createWithRetry
 } from './utils'
 import { parsePositiveMsEnv, WebSocketHeartbeat } from './heartbeat'
 import type { HeartbeatWebSocket } from './heartbeat'
@@ -134,10 +135,12 @@ export async function createPod(
     ensureRequiredNodeAffinity(appPod.spec, nodeName)
   }
 
-  return await k8sApi.createNamespacedPod({
-    namespace: namespace(),
-    body: appPod
-  })
+  const name = appPod.metadata.name
+  return await createWithRetry(
+    async () =>
+      k8sApi.createNamespacedPod({ namespace: namespace(), body: appPod }),
+    async () => k8sApi.readNamespacedPod({ name, namespace: namespace() })
+  )
 }
 
 export async function createJob(
