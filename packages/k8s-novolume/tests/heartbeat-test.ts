@@ -1,4 +1,6 @@
 import { EventEmitter } from 'events'
+import { Writable } from 'stream'
+import { pausingWriter } from '../src/k8s/backpressure'
 import { parsePositiveMsEnv, WebSocketHeartbeat } from '../src/k8s/heartbeat'
 import type { HeartbeatWebSocket } from '../src/k8s/heartbeat'
 
@@ -12,8 +14,15 @@ jest.mock('@actions/core', () => ({
 // Minimal WebSocket test double backed by EventEmitter
 class MockWebSocket extends EventEmitter implements HeartbeatWebSocket {
   readyState: number
+  isPaused = false
   ping = jest.fn()
   close = jest.fn()
+  pause = jest.fn(() => {
+    this.isPaused = true
+  })
+  resume = jest.fn(() => {
+    this.isPaused = false
+  })
 
   constructor(readyState = 1) {
     super()
@@ -149,6 +158,38 @@ describe('WebSocketHeartbeat', () => {
       expect(reject).not.toHaveBeenCalled()
 
       hb.stop()
+    })
+  })
+
+  describe('while pausingWriter has the socket paused', () => {
+    it('holds the pong deadline until the socket reads again', () => {
+      const ws = new MockWebSocket(1)
+      const reject = jest.fn()
+      const hb = new WebSocketHeartbeat(100, 200)
+      let drainTarget: () => void = () => {}
+      const target = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, callback) {
+          drainTarget = callback
+        }
+      })
+      const writer = pausingWriter(target, () => ws)
+
+      hb.start(ws, reject)
+      jest.advanceTimersByTime(100) // t=100: first ping arms the deadline
+      writer.write(Buffer.from('chunk')) // target full: socket paused, no pong can be read
+      expect(ws.isPaused).toBe(true)
+
+      jest.advanceTimersByTime(1000) // t=1100: far past the 200ms deadline
+      expect(reject).not.toHaveBeenCalled()
+
+      drainTarget()
+      jest.runAllTicks()
+      expect(ws.isPaused).toBe(false)
+
+      jest.advanceTimersByTime(300) // reading again, still no pong: a dead socket is caught
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(reject.mock.calls[0][0].message).toMatch(/heartbeat timeout/)
     })
   })
 
