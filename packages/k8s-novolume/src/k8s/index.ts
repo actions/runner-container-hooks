@@ -640,7 +640,12 @@ export async function execCpFromPod(
         containerPaths.join('/') || '/',
         dirname
       ]
-      const writerStream = tar.extract(parentRunnerPath)
+      // Keep the job's symlinks as they are, as a shared workspace volume would show them: a
+      // virtualenv links its interpreter outside the workspace. tar-fs still refuses to write
+      // through a symlink or below a symlinked directory, whatever validateSymlinks says.
+      const writerStream = tar.extract(parentRunnerPath, {
+        validateSymlinks: false
+      })
       const errStream = new WritableStreamBuffer()
       let socket: Awaited<ReturnType<k8s.Exec['exec']>> | undefined
       let heartbeat: WebSocketHeartbeat | undefined
