@@ -7,6 +7,9 @@ import {
 } from '../src/hooks'
 import { TestHelper } from './test-setup'
 import { RunContainerStepArgs, RunScriptStepArgs } from 'hooklib'
+import { execPodStep } from '../src/k8s'
+import { JOB_CONTAINER_NAME } from '../src/hooks/constants'
+import { join } from 'path'
 
 jest.useRealTimers()
 
@@ -27,7 +30,11 @@ describe('e2e', () => {
     await testHelper.cleanup()
   })
 
-  it('should prepare job, run script step, run container step then cleanup without errors', async () => {
+  it('runs script and container steps when the job workspace has a pod-local symlink', async () => {
+    const workspace = process.env.GITHUB_WORKSPACE as string
+    const interpreter = join(workspace, 'interpreter')
+    fs.symlinkSync('/usr/bin/python3', interpreter)
+
     await expect(
       prepareJob(prepareJobData.args, prepareJobOutputFilePath)
     ).resolves.not.toThrow()
@@ -43,6 +50,15 @@ describe('e2e', () => {
         prepareJobOutputData.state
       )
     ).resolves.not.toThrow()
+
+    expect(fs.lstatSync(interpreter, { throwIfNoEntry: false })).toBeUndefined()
+    await expect(
+      execPodStep(
+        ['test', '-L', '/__w/repo/repo/interpreter'],
+        prepareJobOutputData.state.jobPod,
+        JOB_CONTAINER_NAME
+      )
+    ).resolves.toBe(0)
 
     const runContainerStepData = testHelper.getRunContainerStepDefinition()
 

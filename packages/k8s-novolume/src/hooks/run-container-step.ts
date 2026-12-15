@@ -2,7 +2,7 @@ import * as core from '@actions/core'
 import * as fs from 'fs'
 import * as k8s from '@kubernetes/client-node'
 import { RunContainerStepArgs } from 'hooklib'
-import { dirname } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import {
   createContainerStepPod,
   deletePod,
@@ -77,7 +77,8 @@ export async function runContainerStep(
       getPrepareJobTimeoutSeconds()
     )
 
-    const runnerWorkspace = dirname(process.env.RUNNER_WORKSPACE as string)
+    const workspace = resolve(process.env.RUNNER_WORKSPACE as string)
+    const runnerWorkspace = dirname(workspace)
     const githubWorkspace = process.env.GITHUB_WORKSPACE as string
     const parts = githubWorkspace.split('/').slice(-2)
     if (parts.length !== 2) {
@@ -88,19 +89,27 @@ export async function runContainerStep(
     core.debug(
       `Copying files from pod ${getJobPodName()} to ${runnerWorkspace}/${relativeWorkspace}`
     )
-    await execCpFromPod(getJobPodName(), `/__w`, `${runnerWorkspace}`)
-
-    const { containerPath, runnerPath } = writeContainerStepScript(
-      `${runnerWorkspace}/__w/_temp`,
-      githubWorkspace,
-      stepContainer.entryPoint,
-      stepContainer.entryPointArgs,
-      envs
-    )
-
-    await execCpToPod(podName, `${runnerWorkspace}/__w`, '/__w')
-
-    fs.rmSync(`${runnerWorkspace}/__w`, { recursive: true, force: true })
+    const staging = fs.mkdtempSync(join(runnerWorkspace, '.container-step-'))
+    let containerPath: string
+    try {
+      await execCpFromPod(
+        getJobPodName(),
+        '/__w',
+        staging,
+        join('__w', basename(workspace))
+      )
+      const script = writeContainerStepScript(
+        join(staging, '__w', '_temp'),
+        githubWorkspace,
+        stepContainer.entryPoint,
+        stepContainer.entryPointArgs,
+        envs
+      )
+      await execCpToPod(podName, join(staging, '__w'), '/__w')
+      containerPath = script.containerPath
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true })
+    }
 
     try {
       core.debug(`Executing container step script in pod ${podName}`)
@@ -113,8 +122,6 @@ export async function runContainerStep(
       const message = formatError(err)
       core.debug(`execPodStep failed: ${message}`)
       throw new Error(`failed to run container step: ${message}`)
-    } finally {
-      fs.rmSync(runnerPath, { force: true })
     }
   } catch (error) {
     core.error(`Failed to run container step: ${error}`)

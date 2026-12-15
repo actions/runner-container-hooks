@@ -123,67 +123,137 @@ describe('error serialization', () => {
   })
 
   describe('execCpFromPod', () => {
-    it('fully extracts real workspace files before returning', async () => {
+    function serveArchive(source: string): void {
       const actualTar = jest.requireActual<typeof tar>('tar-fs')
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novolume-archive-'))
-      const source = path.join(root, 'source')
-      const destination = path.join(root, 'destination')
-      const actionPath = path.join('output', 'composite')
-      try {
-        fs.mkdirSync(path.join(source, actionPath), { recursive: true })
-        fs.mkdirSync(destination)
-        const content = 'runs:\n  using: composite\n'
-        fs.writeFileSync(path.join(source, actionPath, 'action.yaml'), content)
-        fs.writeFileSync(
-          path.join(source, actionPath, 'goodbye.sh'),
-          '#!/bin/sh\necho goodbye\n',
-          { mode: 0o755 }
-        )
-        fs.symlinkSync(
-          'action.yaml',
-          path.join(source, actionPath, 'manifest-link')
-        )
-        jest.mocked(tar.extract).mockImplementation(actualTar.extract)
-        mockExec.mockImplementation(
-          async (
-            _namespace,
-            _pod,
-            _container,
-            _command,
-            stdout,
-            _stderr,
-            _stdin,
-            _tty,
-            status
-          ) => {
-            actualTar
-              .pack(source)
-              .on('error', error => stdout.destroy(error))
-              .on('end', () => status({ status: 'Success' }))
-              .pipe(stdout)
-            return new MockCopyWebSocket()
-          }
-        )
+      jest.mocked(tar.extract).mockImplementation(actualTar.extract)
+      mockExec.mockImplementation(
+        async (
+          _namespace,
+          _pod,
+          _container,
+          _command,
+          stdout,
+          _stderr,
+          _stdin,
+          _tty,
+          status
+        ) => {
+          actualTar
+            .pack(source)
+            .on('error', error => stdout.destroy(error))
+            .on('end', () => status({ status: 'Success' }))
+            .pipe(stdout)
+          return new MockCopyWebSocket()
+        }
+      )
+    }
 
-        await execCpFromPod('test-pod', '/workspace/output', destination)
-
-        expect(
-          fs.readFileSync(
-            path.join(destination, actionPath, 'action.yaml'),
-            'utf8'
+    it.each([
+      ['/workspace/output', 'output'],
+      ['/__w', '__w/output']
+    ])(
+      'extracts files and internal links from %s before returning',
+      async (containerPath, workspacePath) => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novolume-archive-'))
+        const source = path.join(root, 'source')
+        const destination = path.join(root, 'destination')
+        const actionPath = path.join(workspacePath, 'composite')
+        try {
+          fs.mkdirSync(path.join(source, actionPath), { recursive: true })
+          fs.mkdirSync(destination)
+          const content = 'runs:\n  using: composite\n'
+          fs.writeFileSync(
+            path.join(source, actionPath, 'action.yaml'),
+            content
           )
-        ).toBe(content)
-        expect(
-          fs.statSync(path.join(destination, actionPath, 'goodbye.sh')).mode &
-            0o777
-        ).toBe(0o755)
-        expect(
-          fs.readlinkSync(path.join(destination, actionPath, 'manifest-link'))
-        ).toBe('action.yaml')
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true })
+          fs.writeFileSync(
+            path.join(source, actionPath, 'goodbye.sh'),
+            '#!/bin/sh\necho goodbye\n',
+            { mode: 0o755 }
+          )
+          fs.symlinkSync(
+            'action.yaml',
+            path.join(source, actionPath, 'manifest-link')
+          )
+          fs.symlinkSync(
+            '../composite/action.yaml',
+            path.join(source, actionPath, 'relative-link')
+          )
+          fs.symlinkSync(
+            '/usr/bin/python3',
+            path.join(source, actionPath, 'interpreter')
+          )
+          fs.symlinkSync(
+            '../../neighbor',
+            path.join(source, actionPath, 'outside-workspace')
+          )
+          serveArchive(source)
+
+          await execCpFromPod(
+            'test-pod',
+            containerPath,
+            destination,
+            workspacePath
+          )
+
+          expect(
+            fs.readFileSync(
+              path.join(destination, actionPath, 'action.yaml'),
+              'utf8'
+            )
+          ).toBe(content)
+          expect(
+            fs.statSync(path.join(destination, actionPath, 'goodbye.sh')).mode &
+              0o777
+          ).toBe(0o755)
+          expect(
+            fs.readlinkSync(path.join(destination, actionPath, 'manifest-link'))
+          ).toBe('action.yaml')
+          expect(
+            fs.readFileSync(
+              path.join(destination, actionPath, 'relative-link'),
+              'utf8'
+            )
+          ).toBe(content)
+          for (const name of ['interpreter', 'outside-workspace']) {
+            expect(
+              fs.lstatSync(path.join(destination, actionPath, name), {
+                throwIfNoEntry: false
+              })
+            ).toBeUndefined()
+          }
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true })
+        }
       }
-    })
+    )
+
+    it.each([
+      ['/__w/_temp/_runner_file_commands', '_runner_file_commands', undefined],
+      ['/__w', '__w/_temp', '__w/output']
+    ])(
+      'still validates links in control files from %s',
+      async (containerPath, controlPath, workspacePath) => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novolume-archive-'))
+        const source = path.join(root, 'source')
+        const destination = path.join(root, 'destination')
+        try {
+          fs.mkdirSync(path.join(source, controlPath), { recursive: true })
+          fs.mkdirSync(destination)
+          fs.symlinkSync(
+            '/usr/bin/python3',
+            path.join(source, controlPath, 'link')
+          )
+          serveArchive(source)
+
+          await expect(
+            execCpFromPod('test-pod', containerPath, destination, workspacePath)
+          ).rejects.toThrow('is not a valid symlink')
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true })
+        }
+      }
+    )
 
     it('waits for extraction to finish after the remote tar succeeds', async () => {
       let finishExtraction: () => void = () => {
