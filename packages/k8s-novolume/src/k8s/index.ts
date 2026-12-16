@@ -739,9 +739,10 @@ export async function execCpFromPod(
           `execCpFromPod failed after ${attempt} attempts: ${formatError(error)}`
         )
       }
-      // A failed attempt can leave read-only files (git packs) that the next one cannot overwrite.
-      fs.rmSync(targetRunnerPath, { recursive: true, force: true })
       await sleep(1000)
+      // A failed attempt can leave read-only files (git packs) that the next one cannot overwrite.
+      // Clean up after the wait so writes still finishing from the destroyed extract are removed too.
+      fs.rmSync(targetRunnerPath, { recursive: true, force: true })
     }
   }
 }
