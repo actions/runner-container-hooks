@@ -2,6 +2,7 @@ import * as core from '@actions/core'
 
 export interface HeartbeatWebSocket {
   readyState: number
+  readonly isPaused?: boolean
   ping(): void
   close(): void
   on(event: string, listener: (...args: any[]) => void): this
@@ -68,6 +69,11 @@ export class WebSocketHeartbeat {
         if (!this.active) {
           return
         }
+        // the deadline can be shorter than the ping period: re-check it here
+        if (ws.isPaused) {
+          resetPongTimeout()
+          return
+        }
         core.warning(
           `[Heartbeat] No pong received in ${this.pongDeadlineMs}ms, closing stale connection`
         )
@@ -123,7 +129,8 @@ export class WebSocketHeartbeat {
       if (ws.readyState === 1) {
         try {
           ws.ping()
-          if (!deadlineArmed) {
+          // a paused socket reads no pongs: hold the deadline off until it reads again
+          if (!deadlineArmed || ws.isPaused) {
             deadlineArmed = true
             resetPongTimeout()
           }
