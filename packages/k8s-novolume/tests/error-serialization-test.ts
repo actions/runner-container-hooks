@@ -187,6 +187,10 @@ describe('error serialization', () => {
             '../../neighbor',
             path.join(source, actionPath, 'outside-workspace')
           )
+          fs.symlinkSync(
+            '../composite/../composite/action.yaml',
+            path.join(source, actionPath, 'inner-parent-link')
+          )
           serveArchive(source)
 
           await execCpFromPod(
@@ -215,7 +219,11 @@ describe('error serialization', () => {
               'utf8'
             )
           ).toBe(content)
-          for (const name of ['interpreter', 'outside-workspace']) {
+          for (const name of [
+            'interpreter',
+            'outside-workspace',
+            'inner-parent-link'
+          ]) {
             expect(
               fs.lstatSync(path.join(destination, actionPath, name), {
                 throwIfNoEntry: false
