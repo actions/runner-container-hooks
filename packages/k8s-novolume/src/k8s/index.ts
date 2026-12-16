@@ -616,12 +616,25 @@ export async function execCpToPod(
   }
 }
 
+function isWithinDirectory(dir: string, file: string): boolean {
+  const relative = path.relative(dir, file)
+  return (
+    !path.isAbsolute(relative) &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`)
+  )
+}
+
 export async function execCpFromPod(
   podName: string,
   containerPath: string,
-  parentRunnerPath: string
+  parentRunnerPath: string,
+  workspacePathInArchive?: string
 ): Promise<void> {
   const targetRunnerPath = `${parentRunnerPath}/${path.basename(containerPath)}`
+  const workspace = workspacePathInArchive
+    ? path.resolve(parentRunnerPath, workspacePathInArchive)
+    : undefined
   core.debug(
     `Copying from pod ${podName} ${containerPath} to ${targetRunnerPath}`
   )
@@ -641,11 +654,25 @@ export async function execCpFromPod(
         containerPaths.join('/') || '/',
         dirname
       ]
-      // Keep the job's symlinks as they are, as a shared workspace volume would show them: a
-      // virtualenv links its interpreter outside the workspace. tar-fs still refuses to write
-      // through a symlink or below a symlinked directory, whatever validateSymlinks says.
       const writerStream = tar.extract(parentRunnerPath, {
-        validateSymlinks: false
+        ignore: (name: string, header: { type: string; linkname: string }) => {
+          if (
+            !workspace ||
+            header.type !== 'symlink' ||
+            name === workspace ||
+            !isWithinDirectory(workspace, name)
+          ) {
+            return false
+          }
+          // A pod-local link must not become a link into the runner filesystem.
+          return (
+            path.isAbsolute(header.linkname) ||
+            !isWithinDirectory(
+              workspace,
+              path.resolve(path.dirname(name), header.linkname)
+            )
+          )
+        }
       })
       const errStream = new WritableStreamBuffer()
       let socket: Awaited<ReturnType<k8s.Exec['exec']>> | undefined

@@ -7,6 +7,8 @@ Unlike the [k8s hooks](../k8s/README.md), the job pods do not mount the runner's
 
 Workspace transfers use the same WebSocket heartbeat as job steps. Configure it with `ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS` and `ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS`; timed-out transfers are retried.
 
+When copying workspace files from a job pod, the hooks omit absolute symlinks and relative symlinks that point outside the workspace (such as a virtualenv's link to a system interpreter). The job pod's workspace is unchanged. Copies of runner file commands still use the default symlink validation.
+
 Container actions run in separate pods initialized with a snapshot of the job pod's workspace. Their workspace changes are not copied back to the job pod or runner and are discarded when the action pod is deleted. This implementation avoids shared storage and same-node placement requirements, at the cost of copying files between pods and the runner.
 
 Use these hooks when shared storage is not available in your cluster. Otherwise, prefer the [k8s hooks](../k8s/README.md), which are significantly faster. Copying downloaded actions and the repository workspace for every script or JavaScript action step can be expensive for large checkouts.

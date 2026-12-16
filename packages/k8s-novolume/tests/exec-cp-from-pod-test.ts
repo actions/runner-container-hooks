@@ -93,7 +93,7 @@ describe('execCpFromPod', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('keeps symlinks that point outside the workspace, such as a venv interpreter', async () => {
+  it('copies a workspace with a venv without extracting its external interpreter link', async () => {
     archive = await tarOf([
       { name: 'repo/', type: 'directory' },
       { name: 'repo/.venv/', type: 'directory' },
@@ -111,10 +111,12 @@ describe('execCpFromPod', () => {
       }
     ])
 
-    await execCpFromPod('job-pod', '/__w/repo', root)
+    await execCpFromPod('job-pod', '/__w/repo', root, 'repo')
 
     const bin = path.join(root, 'repo', '.venv', 'bin')
-    expect(fs.readlinkSync(path.join(bin, 'python'))).toBe('/usr/bin/python3')
+    expect(
+      fs.lstatSync(path.join(bin, 'python'), { throwIfNoEntry: false })
+    ).toBeUndefined()
     expect(fs.readlinkSync(path.join(bin, 'python3'))).toBe('python')
     expect(
       fs.readFileSync(path.join(root, 'repo', 'action.yaml'), 'utf8')

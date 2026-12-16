@@ -132,7 +132,7 @@ async function syncWorkspace(
   const staging = await fs.promises.mkdtemp(join(workdir, '.workspace-'))
   try {
     const name = basename(workspace)
-    await execCpFromPod(podName, `/__w/${name}`, staging)
+    await execCpFromPod(podName, `/__w/${name}`, staging, name)
     const stagedWorkspace = join(staging, name)
     if (!(await fs.promises.lstat(stagedWorkspace)).isDirectory()) {
       throw new Error(
