@@ -69,6 +69,11 @@ export class WebSocketHeartbeat {
         if (!this.active) {
           return
         }
+        // the deadline can be shorter than the ping period: re-check it here
+        if (ws.isPaused) {
+          resetPongTimeout()
+          return
+        }
         core.warning(
           `[Heartbeat] No pong received in ${this.pongDeadlineMs}ms, closing stale connection`
         )

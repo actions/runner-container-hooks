@@ -191,6 +191,26 @@ describe('WebSocketHeartbeat', () => {
       expect(reject).toHaveBeenCalledTimes(1)
       expect(reject.mock.calls[0][0].message).toMatch(/heartbeat timeout/)
     })
+
+    it('holds the deadline when it is shorter than the ping period', () => {
+      const ws = new MockWebSocket(1)
+      const reject = jest.fn()
+      // pingPeriodMs=500, pongDeadlineMs=100
+      // t=500: first ping → deadline at t=600, before the next tick at t=1000
+      const hb = new WebSocketHeartbeat(500, 100)
+
+      hb.start(ws, reject)
+      jest.advanceTimersByTime(550) // t=550: paused just after the ping
+      ws.pause()
+
+      jest.advanceTimersByTime(2000) // t=2550: many deadlines and ticks later
+      expect(reject).not.toHaveBeenCalled()
+
+      ws.resume()
+      jest.advanceTimersByTime(600) // reading again, still no pong
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(reject.mock.calls[0][0].message).toMatch(/heartbeat timeout/)
+    })
   })
 
   describe('stop()', () => {
