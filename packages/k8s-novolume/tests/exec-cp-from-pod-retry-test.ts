@@ -6,6 +6,7 @@ import { Writable } from 'stream'
 import tarStream from 'tar-stream'
 import * as core from '@actions/core'
 import { execCpFromPod } from '../src/k8s'
+import { sleep } from '../src/k8s/utils'
 
 type Entry = {
   name: string
@@ -168,5 +169,19 @@ describe('execCpFromPod retries', () => {
       .filter(m => m.startsWith('Attempt '))
     expect(attempts).toHaveLength(1)
     expect(attempts[0]).toMatch(/connection dropped/)
+  })
+
+  it('cleans up the failed copy after the retry wait', async () => {
+    dropFirstCopy = true
+    const late = path.join(root, 'repo', 'late-write')
+    // Stands in for a write from the failed attempt that lands during the wait.
+    jest.mocked(sleep).mockImplementationOnce(async () => {
+      fs.writeFileSync(late, '', { mode: 0o444 })
+    })
+
+    await execCpFromPod('job-pod', '/__w/repo', root)
+
+    expect(calls).toBe(2)
+    expect(fs.existsSync(late)).toBe(false)
   })
 })
