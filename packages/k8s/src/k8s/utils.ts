@@ -554,7 +554,12 @@ export async function createWithRetry<T>(
       ])
     } catch (err) {
       if (attempt > 1 && httpStatus(err) === 409) {
-        return await readExisting()
+        // The read gets the same timeout and retries; a GET cannot return 409.
+        return await createWithRetry(readExisting, readExisting, {
+          attempts,
+          timeoutMs,
+          backoffMs
+        })
       }
       if (attempt >= attempts || !isRetryable(err)) {
         throw new Error(

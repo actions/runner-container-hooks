@@ -34,6 +34,20 @@ describe('createWithRetry', () => {
     await expect(createWithRetry(create, read, fast)).resolves.toBe('existing')
   })
 
+  it('retries a hung or reset read of the existing pod', async () => {
+    const create = jest
+      .fn()
+      .mockRejectedValueOnce(reset)
+      .mockRejectedValue(apiError(409))
+    const read = jest
+      .fn()
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockRejectedValueOnce(reset)
+      .mockResolvedValue('existing')
+    await expect(createWithRetry(create, read, fast)).resolves.toBe('existing')
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
   it('does not retry a 4xx and does not read on a first-attempt 409', async () => {
     for (const code of [403, 409]) {
       const create = jest.fn().mockRejectedValue(apiError(code))
