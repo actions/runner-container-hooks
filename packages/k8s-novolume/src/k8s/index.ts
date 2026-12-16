@@ -3,6 +3,7 @@ import * as path from 'path'
 import { spawn } from 'child_process'
 import * as k8s from '@kubernetes/client-node'
 import tar from 'tar-fs'
+import * as fs from 'fs'
 import * as stream from 'stream'
 import { finished } from 'stream/promises'
 import { WritableStreamBuffer } from 'stream-buffers'
@@ -738,6 +739,8 @@ export async function execCpFromPod(
           `execCpFromPod failed after ${attempt} attempts: ${formatError(error)}`
         )
       }
+      // A failed attempt can leave read-only files (git packs) that the next one cannot overwrite.
+      fs.rmSync(targetRunnerPath, { recursive: true, force: true })
       await sleep(1000)
     }
   }
