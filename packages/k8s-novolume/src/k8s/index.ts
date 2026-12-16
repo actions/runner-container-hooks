@@ -739,9 +739,9 @@ export async function execCpFromPod(
           `execCpFromPod failed after ${attempt} attempts: ${formatError(error)}`
         )
       }
+      // Wait before cleanup to give pending writes a chance to finish.
       await sleep(1000)
       // A failed attempt can leave read-only files (git packs) that the next one cannot overwrite.
-      // Clean up after the wait so writes still finishing from the destroyed extract are removed too.
       fs.rmSync(targetRunnerPath, { recursive: true, force: true })
     }
   }
