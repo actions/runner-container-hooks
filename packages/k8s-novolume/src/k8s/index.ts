@@ -617,6 +617,19 @@ export async function execCpToPod(
   }
 }
 
+// tar-fs rejects a validated link whose target has a '..' after another segment, such as a/../b.
+function hasInnerParentSegment(linkname: string): boolean {
+  let seen = false
+  for (const part of linkname.split(/[/\\]/)) {
+    if (part === '..') {
+      if (seen) return true
+    } else if (part !== '' && part !== '.') {
+      seen = true
+    }
+  }
+  return false
+}
+
 function isWithinDirectory(dir: string, file: string): boolean {
   const relative = path.relative(dir, file)
   return (
@@ -668,6 +681,7 @@ export async function execCpFromPod(
           // A pod-local link must not become a link into the runner filesystem.
           return (
             path.isAbsolute(header.linkname) ||
+            hasInnerParentSegment(header.linkname) ||
             !isWithinDirectory(
               workspace,
               path.resolve(path.dirname(name), header.linkname)
