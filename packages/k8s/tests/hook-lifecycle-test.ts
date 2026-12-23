@@ -286,25 +286,51 @@ describe('prepare job externals', () => {
     }
   )
 
-  it.each(['relative', 'absolute'])(
-    'copies a runtime with a %s symlink without depending on the source',
-    async linkType => {
-      const runtimePath = path.join(sourcePath, 'node24', 'bin', 'node')
-      const targetPath = `${runtimePath}.real`
-      fs.renameSync(runtimePath, targetPath)
-      fs.symlinkSync(
-        linkType === 'relative' ? 'node.real' : targetPath,
-        runtimePath
-      )
+  it('preserves relative executable links and their module resolution after staging', async () => {
+    const bin = path.join(sourcePath, 'node24', 'bin')
+    const npm = path.join(sourcePath, 'node24', 'lib', 'node_modules', 'npm')
+    fs.mkdirSync(path.join(npm, 'bin'), { recursive: true })
+    fs.mkdirSync(path.join(npm, 'lib'))
+    fs.writeFileSync(
+      path.join(npm, 'bin', 'npm-cli.js'),
+      "require('../lib/cli.js')"
+    )
+    fs.writeFileSync(
+      path.join(npm, 'lib', 'cli.js'),
+      "console.log('npm works')"
+    )
+    fs.symlinkSync(
+      '../lib/node_modules/npm/bin/npm-cli.js',
+      path.join(bin, 'npm')
+    )
 
-      await prepareJob(args, responsePath)
-      fs.rmSync(sourcePath, { recursive: true })
+    await prepareJob(args, responsePath)
+    fs.rmSync(sourcePath, { recursive: true })
 
-      const copiedRuntime = path.join(destinationPath, 'node24', 'bin', 'node')
-      expect(fs.lstatSync(copiedRuntime).isSymbolicLink()).toBe(false)
-      expect(fs.readFileSync(copiedRuntime, 'utf8')).toBe('runtime')
-    }
-  )
+    const copiedNpm = path.join(destinationPath, 'node24', 'bin', 'npm')
+    expect(fs.readlinkSync(copiedNpm)).toBe(
+      '../lib/node_modules/npm/bin/npm-cli.js'
+    )
+    const result = spawnSync(process.execPath, [copiedNpm], {
+      encoding: 'utf8'
+    })
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('npm works')
+  })
+
+  it('preserves absolute and dangling symlink targets verbatim', async () => {
+    const bin = path.join(sourcePath, 'node24', 'bin')
+    fs.symlinkSync('/container/tool', path.join(bin, 'absolute'))
+    fs.symlinkSync('missing', path.join(bin, 'dangling'))
+
+    await prepareJob(args, responsePath)
+
+    const copiedBin = path.join(destinationPath, 'node24', 'bin')
+    expect(fs.readlinkSync(path.join(copiedBin, 'absolute'))).toBe(
+      '/container/tool'
+    )
+    expect(fs.readlinkSync(path.join(copiedBin, 'dangling'))).toBe('missing')
+  })
 
   it('copies a symlinked externals directory without depending on its target', async () => {
     const targetPath = path.join(tempDir, 'external-runtimes')
