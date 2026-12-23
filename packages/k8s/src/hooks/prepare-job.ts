@@ -236,9 +236,12 @@ async function copyExternalsToRoot(sourcePath: string): Promise<void> {
   )
   try {
     const stagedExternals = path.join(stagingRoot, 'externals')
-    await fs.promises.cp(sourcePath, stagedExternals, {
+    // Resolve the source directory itself, but retain links inside the tree so
+    // executables such as npm still resolve modules relative to their targets.
+    const resolvedSource = await fs.promises.realpath(sourcePath)
+    await fs.promises.cp(resolvedSource, stagedExternals, {
       recursive: true,
-      dereference: true,
+      verbatimSymlinks: true,
       force: false,
       errorOnExist: true
     })
