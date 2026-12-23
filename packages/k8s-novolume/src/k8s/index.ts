@@ -639,6 +639,23 @@ function isWithinDirectory(dir: string, file: string): boolean {
   )
 }
 
+// tar-fs rejects targets that already traverse a symlink in the extraction root.
+function resolvesThroughSymlink(workspace: string, target: string): boolean {
+  for (
+    let current = target;
+    current !== workspace;
+    current = path.dirname(current)
+  ) {
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return true
+    } catch (error) {
+      const code = (error as { code?: string }).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+    }
+  }
+  return false
+}
+
 export async function execCpFromPod(
   podName: string,
   containerPath: string,
@@ -679,13 +696,12 @@ export async function execCpFromPod(
             return false
           }
           // A pod-local link must not become a link into the runner filesystem.
+          const target = path.resolve(path.dirname(name), header.linkname)
           return (
             path.isAbsolute(header.linkname) ||
             hasInnerParentSegment(header.linkname) ||
-            !isWithinDirectory(
-              workspace,
-              path.resolve(path.dirname(name), header.linkname)
-            )
+            !isWithinDirectory(workspace, target) ||
+            resolvesThroughSymlink(workspace, target)
           )
         }
       })

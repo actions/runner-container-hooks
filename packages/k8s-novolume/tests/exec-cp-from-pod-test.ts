@@ -123,6 +123,60 @@ describe('execCpFromPod', () => {
     ).toBe('runs:\n  using: composite\n')
   })
 
+  it.each([true, false])(
+    'copies a relative symlink chain (target first: %s)',
+    async targetFirst => {
+      const target: Entry = {
+        name: 'repo/log/latest_build',
+        type: 'symlink',
+        linkname: 'build_1'
+      }
+      const chained: Entry = {
+        name: 'repo/log/latest',
+        type: 'symlink',
+        linkname: 'latest_build'
+      }
+      archive = await tarOf([
+        { name: 'repo/', type: 'directory' },
+        { name: 'repo/log/', type: 'directory' },
+        { name: 'repo/log/build_1/', type: 'directory' },
+        { name: 'repo/log/build_1/events.log', type: 'file', body: 'events' },
+        ...(targetFirst ? [target, chained] : [chained, target])
+      ])
+
+      await execCpFromPod('job-pod', '/__w/repo', root, 'repo')
+
+      const log = path.join(root, 'repo', 'log')
+      expect(fs.readlinkSync(path.join(log, 'latest_build'))).toBe('build_1')
+      if (targetFirst) {
+        expect(
+          fs.lstatSync(path.join(log, 'latest'), { throwIfNoEntry: false })
+        ).toBeUndefined()
+      } else {
+        expect(fs.readlinkSync(path.join(log, 'latest'))).toBe('latest_build')
+      }
+      expect(
+        fs.readFileSync(path.join(log, 'build_1', 'events.log'), 'utf8')
+      ).toBe('events')
+    }
+  )
+
+  it('skips a link whose target has a symlinked parent', async () => {
+    archive = await tarOf([
+      { name: 'repo/', type: 'directory' },
+      { name: 'repo/real/', type: 'directory' },
+      { name: 'repo/alias', type: 'symlink', linkname: 'real' },
+      { name: 'repo/link', type: 'symlink', linkname: 'alias/missing' }
+    ])
+
+    await execCpFromPod('job-pod', '/__w/repo', root, 'repo')
+
+    expect(fs.readlinkSync(path.join(root, 'repo', 'alias'))).toBe('real')
+    expect(
+      fs.lstatSync(path.join(root, 'repo', 'link'), { throwIfNoEntry: false })
+    ).toBeUndefined()
+  })
+
   it('still refuses to write through a symlinked directory', async () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'novolume-outside-'))
     try {
