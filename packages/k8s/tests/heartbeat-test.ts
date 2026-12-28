@@ -50,6 +50,17 @@ describe('parsePositiveMsEnv', () => {
     expect(parsePositiveMsEnv('3000', 5000)).toBe(3000)
   })
 
+  it.each(['5s', '1e3', '0x10'])('uses the fallback for %s', input => {
+    expect(parsePositiveMsEnv(input, 5000)).toBe(5000)
+  })
+
+  it('caps explicit and default delays at the Node.js timer limit', () => {
+    const maxDelay = 2_147_483_647
+    expect(parsePositiveMsEnv('2147483647', 5000)).toBe(maxDelay)
+    expect(parsePositiveMsEnv('99999999999', 5000)).toBe(maxDelay)
+    expect(parsePositiveMsEnv(undefined, maxDelay * 12 + 1000)).toBe(maxDelay)
+  })
+
   it('ignores fractional parts (parseInt semantics)', () => {
     expect(parsePositiveMsEnv('1500.9', 5000)).toBe(1500)
   })
@@ -132,7 +143,28 @@ describe('WebSocketHeartbeat', () => {
       hb.stop()
     })
 
-    it('resets the pong deadline when a pong is received', () => {
+    it.each([50, 100])(
+      'waits for the next ping after timely pongs with a %d ms deadline',
+      deadline => {
+        const ws = new MockWebSocket(1)
+        const reject = jest.fn()
+        const hb = new WebSocketHeartbeat(100, deadline)
+        ws.ping.mockImplementation(() => {
+          setTimeout(() => ws.emit('pong'), 1)
+        })
+
+        hb.start(ws, reject)
+        jest.advanceTimersByTime(450)
+
+        expect(ws.ping).toHaveBeenCalledTimes(4)
+        expect(reject).not.toHaveBeenCalled()
+        expect(ws.close).not.toHaveBeenCalled()
+
+        hb.stop()
+      }
+    )
+
+    it('starts a new deadline on the next ping after a pong', () => {
       const ws = new MockWebSocket(1)
       const reject = jest.fn()
       // pingPeriodMs=100, pongDeadlineMs=500
@@ -142,7 +174,7 @@ describe('WebSocketHeartbeat', () => {
       hb.start(ws, reject)
 
       jest.advanceTimersByTime(400) // t=400, deadline at t=600
-      ws.emit('pong') // reset deadline → now fires at t=900
+      ws.emit('pong') // next ping at t=500 arms a deadline at t=1000
 
       jest.advanceTimersByTime(400) // t=800, deadline not yet reached
 

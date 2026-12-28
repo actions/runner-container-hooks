@@ -39,6 +39,7 @@ rules:
     - `RUNNER_WORKSPACE` is expected to be set to the workspace of the runner
     - `GITHUB_WORKSPACE` is expected to be set to the workspace of the job
 - `ACTIONS_RUNNER_PREPARE_JOB_TIMEOUT_SECONDS` optionally sets the startup timeout for both job pods and container-step pods (default: 600 seconds). Container-step pod discovery and the subsequent phase wait each use this timeout.
+- `ACTIONS_RUNNER_HEARTBEAT_PERIOD_MS` controls the interval between WebSocket pings. `ACTIONS_RUNNER_HEARTBEAT_DEADLINE_MS` controls the wait for a pong after an unanswered ping. Timer delays are capped at Node.js's maximum of 2,147,483,647 milliseconds.
 
 Shell `entryPointArgs` such as `["-c", "echo hello world"]` preserve the script as one argument. Shell-quoted arguments split on spaces by the runner are also supported and decoded before creating the container, including when `-c` is unquoted but the script is quoted (for example, `["-c", "'echo", "hello", "world'"]`).
 

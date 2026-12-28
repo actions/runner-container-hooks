@@ -1,5 +1,7 @@
 import * as core from '@actions/core'
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
 export interface HeartbeatWebSocket {
   readyState: number
   ping(): void
@@ -12,8 +14,9 @@ export function parsePositiveMsEnv(
   value: string | undefined,
   fallback: number
 ): number {
-  const parsed = Number.parseInt(value ?? '', 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+  const input = value?.trim() ?? ''
+  const parsed = /^\d+(?:\.\d+)?$/.test(input) ? Math.trunc(Number(input)) : 0
+  return Math.min(parsed > 0 ? parsed : fallback, MAX_TIMER_DELAY_MS)
 }
 
 export class WebSocketHeartbeat {
@@ -46,6 +49,10 @@ export class WebSocketHeartbeat {
       clearInterval(this.pingInterval)
       this.pingInterval = null
     }
+    this.clearPongTimeout()
+  }
+
+  private clearPongTimeout(): void {
     if (this.pongTimeout) {
       clearTimeout(this.pongTimeout)
       this.pongTimeout = null
@@ -59,11 +66,8 @@ export class WebSocketHeartbeat {
     )
     this.lastHeartbeatLog = Date.now()
 
-    const resetPongTimeout = (): void => {
-      if (this.pongTimeout) {
-        clearTimeout(this.pongTimeout)
-        this.pongTimeout = null
-      }
+    const armPongTimeout = (): void => {
+      this.clearPongTimeout()
       this.pongTimeout = setTimeout(() => {
         if (!this.active) {
           return
@@ -85,10 +89,6 @@ export class WebSocketHeartbeat {
       }, this.pongDeadlineMs)
     }
 
-    // Arm the deadline only after the first ping is sent, not immediately on
-    // start, so a slow CONNECTING socket cannot time out before any exchange.
-    let deadlineArmed = false
-
     ws.on('pong', () => {
       if (!this.active) {
         return
@@ -96,9 +96,7 @@ export class WebSocketHeartbeat {
       if (this.shouldLog()) {
         core.debug('[Heartbeat] Pong received')
       }
-      if (deadlineArmed) {
-        resetPongTimeout()
-      }
+      this.clearPongTimeout()
     })
 
     ws.on('error', (err: Error) => {
@@ -122,11 +120,11 @@ export class WebSocketHeartbeat {
       }
       if (ws.readyState === 1) {
         try {
-          ws.ping()
-          if (!deadlineArmed) {
-            deadlineArmed = true
-            resetPongTimeout()
+          // Keep the deadline for an unanswered ping across interval ticks.
+          if (!this.pongTimeout) {
+            armPongTimeout()
           }
+          ws.ping()
           if (this.shouldLog()) {
             core.debug('[Heartbeat] Ping sent')
           }
