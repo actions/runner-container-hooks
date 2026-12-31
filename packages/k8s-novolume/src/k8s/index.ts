@@ -407,24 +407,30 @@ export async function execPodStep(
   })
 }
 
-export async function execCalculateOutputHashSorted(
-  podName: string,
-  containerName: string,
-  command: string[]
-): Promise<string> {
-  const output = await execPodOutput(podName, containerName, command)
-
-  // Sort lines for consistent ordering across platforms
+// Hashes command output independent of line order, which differs between
+// find implementations.
+export function hashSortedOutput(output: string): string {
   const sortedOutput =
     output
       .split('\n')
       .filter(line => line.length > 0)
       .sort()
       .join('\n') + '\n'
+  return createHash('sha256').update(sortedOutput).digest('hex')
+}
 
-  const hash = createHash('sha256')
-  hash.update(sortedOutput)
-  return hash.digest('hex')
+// The copy command prints its own listing of the target between these lines.
+// The closing line appears only when the listing succeeded.
+const COPY_LISTING_MARKER = 'end of copy, listing follows'
+const COPY_LISTING_END = 'end of copy listing'
+
+export async function execCalculateOutputHashSorted(
+  podName: string,
+  containerName: string,
+  command: string[]
+): Promise<string> {
+  const output = await execPodOutput(podName, containerName, command)
+  return hashSortedOutput(output)
 }
 
 // Runs a command in the pod and returns its stdout. Fails when the command
@@ -512,17 +518,7 @@ export async function localCalculateOutputHashSorted(
     child.on('error', reject)
     child.on('close', (code: number) => {
       if (code === 0) {
-        // Sort lines for consistent ordering across distributions/platforms
-        const sortedOutput =
-          output
-            .split('\n')
-            .filter(line => line.length > 0)
-            .sort()
-            .join('\n') + '\n'
-
-        const hash = createHash('sha256')
-        hash.update(sortedOutput)
-        resolve(hash.digest('hex'))
+        resolve(hashSortedOutput(output))
       } else {
         reject(new Error(`child process exited with code ${code}`))
       }
@@ -537,21 +533,40 @@ export async function execCpToPod(
 ): Promise<boolean> {
   core.debug(`Copying ${runnerPath} to pod ${podName} at ${containerPath}`)
 
+  // The runner's tree does not change during the copy. Hash it while the copy
+  // runs, so the listing the copy command prints can verify it in place.
+  const localListing = localCalculateOutputHashSorted([
+    'sh',
+    '-c',
+    listDirAllCommand(runnerPath)
+  ]).catch(() => undefined)
+  let copyOutput = ''
+
   let attempt = 0
   while (true) {
     try {
       const exec = new k8s.Exec(kc)
       // Use tar to extract with --no-same-owner to avoid ownership issues.
       // Then use find to fix permissions. The -m flag helps but we also need to fix permissions after.
+      const target = shlex.quote(containerPath)
       const command = [
         'sh',
         '-c',
-        `tar xf - --no-same-owner -C ${shlex.quote(containerPath)} 2>/dev/null; ` +
-          `find ${shlex.quote(containerPath)} -type f -exec chmod u+rw {} \\; 2>/dev/null; ` +
-          `find ${shlex.quote(containerPath)} -type d -exec chmod u+rwx {} \\; 2>/dev/null`
+        `mkdir -p ${target} 2>/dev/null; ` +
+          `tar xf - --no-same-owner -C ${target} 2>/dev/null; ` +
+          `find ${target} -type f -exec chmod u+rw {} + 2>/dev/null; ` +
+          `find ${target} -type d -exec chmod u+rwx {} + 2>/dev/null; ` +
+          `echo '${COPY_LISTING_MARKER}'; (${listDirAllCommand(containerPath)}) 2>/dev/null && echo '${COPY_LISTING_END}'`
       ]
       const readStream = tar.pack(runnerPath)
       const errStream = new WritableStreamBuffer()
+      const outChunks: Buffer[] = []
+      const outStream = new stream.Writable({
+        write(chunk, _enc, cb) {
+          outChunks.push(Buffer.from(chunk))
+          cb()
+        }
+      })
       let completed = false
       let heartbeat: WebSocketHeartbeat | undefined
       let socket: HeartbeatWebSocket | undefined
@@ -563,7 +578,7 @@ export async function execCpToPod(
               podName,
               JOB_CONTAINER_NAME,
               command,
-              null,
+              outStream,
               errStream,
               readStream,
               false,
@@ -596,6 +611,7 @@ export async function execCpToPod(
         readStream.destroy()
         socket?.close()
       }
+      copyOutput = Buffer.concat(outChunks).toString('utf8')
       break
     } catch (error) {
       core.debug(`cpToPod: Attempt ${attempt + 1} failed: ${error}`)
@@ -606,6 +622,18 @@ export async function execCpToPod(
         )
       }
       await sleep(1000)
+    }
+  }
+
+  const start = copyOutput.indexOf(`${COPY_LISTING_MARKER}\n`)
+  if (start !== -1 && copyOutput.endsWith(`\n${COPY_LISTING_END}\n`)) {
+    const listing = copyOutput.slice(
+      start + COPY_LISTING_MARKER.length + 1,
+      copyOutput.length - COPY_LISTING_END.length - 1
+    )
+    const want = await localListing
+    if (want !== undefined && hashSortedOutput(listing) === want) {
+      return true
     }
   }
 

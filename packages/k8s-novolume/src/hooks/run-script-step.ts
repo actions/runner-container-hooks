@@ -37,12 +37,6 @@ export async function runScriptStep(
   const runnerTemp = `${workdir}/_temp`
   const containerTemp = '/__w/_temp'
   const containerTempSrc = '/__w/_temp_pre'
-  // Ensure base and staging dirs exist before copying
-  await execPodStep(
-    ['sh', '-c', 'mkdir -p /__w/_temp /__w/_temp_pre /__w/_actions'],
-    state.jobPod,
-    JOB_CONTAINER_NAME
-  )
   const runnerActions = join(workdir, '_actions')
   if (fs.existsSync(runnerActions)) {
     // Local composites can cause the runner to download actions after prepare_job.
@@ -56,7 +50,7 @@ export async function runScriptStep(
   // - Append files not already present elsewhere
   const mergeCommands = [
     'set -e',
-    'mkdir -p /__w/_temp /__w/_temp_pre',
+    'mkdir -p /__w/_temp /__w/_temp_pre /__w/_actions',
     'SRC=/__w/_temp_pre',
     'DST=/__w/_temp',
     // Overwrite _runner_file_commands
