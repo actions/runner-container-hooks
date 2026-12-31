@@ -298,6 +298,7 @@ export async function execPodStep(
   return new Promise<number>((resolve, reject) => {
     core.debug('[execPodStep] About to call exec.exec')
     let ws: HeartbeatWebSocket | null = null
+    let statusReceived = false
 
     exec
       .exec(
@@ -310,6 +311,7 @@ export async function execPodStep(
         stdin ?? null,
         false /* tty */,
         async resp => {
+          statusReceived = true
           core.debug(
             `[execPodStep] execPodStep response: ${JSON.stringify(resp)}`
           )
@@ -359,6 +361,20 @@ export async function execPodStep(
         ws = websocket
         if (ws) {
           heartbeat.start(ws, reject)
+          // Without a status the command's result is unknown; do not wait forever.
+          const rejectWithoutStatus = (): void => {
+            if (!statusReceived) {
+              heartbeat.stop()
+              reject(
+                new Error('WebSocket closed before the exec status arrived')
+              )
+            }
+          }
+          if (ws.readyState === 3) {
+            rejectWithoutStatus()
+          } else {
+            ws.once('close', rejectWithoutStatus)
+          }
         } else {
           core.warning('[Heartbeat] WebSocket is null, heartbeat not started')
         }
@@ -396,17 +412,36 @@ export async function execCalculateOutputHashSorted(
   containerName: string,
   command: string[]
 ): Promise<string> {
+  const output = await execPodOutput(podName, containerName, command)
+
+  // Sort lines for consistent ordering across platforms
+  const sortedOutput =
+    output
+      .split('\n')
+      .filter(line => line.length > 0)
+      .sort()
+      .join('\n') + '\n'
+
+  const hash = createHash('sha256')
+  hash.update(sortedOutput)
+  return hash.digest('hex')
+}
+
+// Runs a command in the pod and returns its stdout. Fails when the command
+// does not exit successfully.
+export async function execPodOutput(
+  podName: string,
+  containerName: string,
+  command: string[]
+): Promise<string> {
   const exec = new k8s.Exec(kc)
 
-  let output = ''
+  // Keep raw chunks: a multi-byte character can span two of them.
+  const chunks: Buffer[] = []
   const outputWriter = new stream.Writable({
     write(chunk, _enc, cb) {
-      try {
-        output += chunk.toString('utf8')
-        cb()
-      } catch (e) {
-        cb(e as Error)
-      }
+      chunks.push(Buffer.from(chunk))
+      cb()
     }
   })
 
@@ -459,18 +494,7 @@ export async function execCalculateOutputHashSorted(
   }
 
   outputWriter.end()
-
-  // Sort lines for consistent ordering across platforms
-  const sortedOutput =
-    output
-      .split('\n')
-      .filter(line => line.length > 0)
-      .sort()
-      .join('\n') + '\n'
-
-  const hash = createHash('sha256')
-  hash.update(sortedOutput)
-  return hash.digest('hex')
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 export async function localCalculateOutputHashSorted(
@@ -510,7 +534,7 @@ export async function execCpToPod(
   podName: string,
   runnerPath: string,
   containerPath: string
-): Promise<void> {
+): Promise<boolean> {
   core.debug(`Copying ${runnerPath} to pod ${podName} at ${containerPath}`)
 
   let attempt = 0
@@ -609,12 +633,14 @@ export async function execCpToPod(
         continue
       }
 
-      break
+      return true
     } catch (error) {
       core.debug(`Attempt ${i + 1} failed: ${error}`)
       await sleep(delay)
     }
   }
+  // Callers that cache the copy must not trust one that never matched.
+  return false
 }
 
 // tar-fs rejects a validated link whose target has a '..' after another segment, such as a/../b.
@@ -639,11 +665,14 @@ function isWithinDirectory(dir: string, file: string): boolean {
   )
 }
 
+// With fileList, only the paths listed in that pod file are copied. Each line
+// must start with the basename of containerPath, as in a full copy's archive.
 export async function execCpFromPod(
   podName: string,
   containerPath: string,
   parentRunnerPath: string,
-  workspacePathInArchive?: string
+  workspacePathInArchive?: string,
+  fileList?: string
 ): Promise<void> {
   const targetRunnerPath = `${parentRunnerPath}/${path.basename(containerPath)}`
   const workspace = workspacePathInArchive
@@ -666,7 +695,7 @@ export async function execCpFromPod(
         '-',
         '-C',
         containerPaths.join('/') || '/',
-        dirname
+        ...(fileList ? ['-T', fileList] : [dirname])
       ]
       const writerStream = tar.extract(parentRunnerPath, {
         ignore: (name: string, header: { type: string; linkname: string }) => {
@@ -748,7 +777,8 @@ export async function execCpFromPod(
     } catch (error) {
       core.debug(`Attempt ${attempt + 1} failed: ${error}`)
       attempt++
-      if (attempt >= 30) {
+      // A partial copy is not retried: the caller falls back to a full one.
+      if (attempt >= (fileList ? 1 : 30)) {
         throw new Error(
           `execCpFromPod failed after ${attempt} attempts: ${formatError(error)}`
         )

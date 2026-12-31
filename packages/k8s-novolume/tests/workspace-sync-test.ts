@@ -13,7 +13,8 @@ jest.mock('../src/k8s', () => ({
 }))
 
 jest.mock('@actions/core', () => ({
-  debug: jest.fn()
+  debug: jest.fn(),
+  info: jest.fn()
 }))
 
 jest.mock('../src/k8s/utils', () => ({
@@ -74,6 +75,7 @@ describe('runner workspace synchronization', () => {
           path.join(podRoot, path.relative('/__w', destination)),
           { recursive: true }
         )
+        return true
       })
     jest.mocked(execCpFromPod).mockImplementation(async (_, source, parent) => {
       await fs.promises.cp(

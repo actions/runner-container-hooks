@@ -141,7 +141,7 @@ export async function prepareJob(
       JOB_CONTAINER_NAME
     )
 
-    const promises: Promise<void>[] = []
+    const promises: Promise<boolean>[] = []
     for (const vol of args?.container?.userMountVolumes || []) {
       promises.push(
         execCpToPod(
