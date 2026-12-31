@@ -55,6 +55,7 @@ import {
   execCalculateOutputHashSorted,
   execCpToPod,
   execCpFromPod,
+  execPodStep,
   waitForJobToComplete,
   waitForPodPhases
 } from '../src/k8s'
@@ -647,5 +648,57 @@ describe('error serialization', () => {
         expect(msg).toContain('socket hang up')
       }
     })
+  })
+})
+
+describe('execPodStep without an exec status', () => {
+  it('rejects when the WebSocket closes before the status arrives', async () => {
+    const socket = new MockCopyWebSocket()
+    mockExec.mockImplementation(async () => {
+      process.nextTick(() => {
+        socket.readyState = 3
+        socket.emit('close')
+      })
+      return socket
+    })
+
+    await expect(
+      execPodStep(['sh', '-c', 'true'], 'test-pod', 'job')
+    ).rejects.toThrow('WebSocket closed before the exec status arrived')
+  })
+
+  it('rejects when the WebSocket is already closed without a status', async () => {
+    const socket = new MockCopyWebSocket()
+    socket.readyState = 3
+    mockExec.mockResolvedValue(socket)
+
+    await expect(
+      execPodStep(['sh', '-c', 'true'], 'test-pod', 'job')
+    ).rejects.toThrow('WebSocket closed before the exec status arrived')
+  })
+
+  it('resolves when the status arrives before the WebSocket closes', async () => {
+    const socket = new MockCopyWebSocket()
+    mockExec.mockImplementation(
+      async (
+        _ns,
+        _pod,
+        _container,
+        _command,
+        _out,
+        _err,
+        _in,
+        _tty,
+        status
+      ) => {
+        process.nextTick(() => status({ status: 'Success' }))
+        return socket
+      }
+    )
+
+    await expect(
+      execPodStep(['sh', '-c', 'true'], 'test-pod', 'job')
+    ).resolves.toBe(0)
+    expect(socket.close).toHaveBeenCalled()
   })
 })

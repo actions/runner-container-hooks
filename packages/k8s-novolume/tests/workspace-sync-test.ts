@@ -13,7 +13,8 @@ jest.mock('../src/k8s', () => ({
 }))
 
 jest.mock('@actions/core', () => ({
-  debug: jest.fn()
+  debug: jest.fn(),
+  info: jest.fn()
 }))
 
 jest.mock('../src/k8s/utils', () => ({
@@ -74,6 +75,7 @@ describe('runner workspace synchronization', () => {
           path.join(podRoot, path.relative('/__w', destination)),
           { recursive: true }
         )
+        return true
       })
     jest.mocked(execCpFromPod).mockImplementation(async (_, source, parent) => {
       await fs.promises.cp(
@@ -184,10 +186,19 @@ describe('runner workspace synchronization', () => {
     ).toBe('new')
   })
 
+  it('runs only the temp merge and the step itself as execs', async () => {
+    await runScriptStep(args, state)
+
+    // The copy into the pod creates its own target directory.
+    expect(execPodStep).toHaveBeenCalledTimes(2)
+    expect(jest.mocked(execPodStep).mock.calls[0][0].join(' ')).toContain(
+      'mkdir -p /__w/_temp /__w/_temp_pre /__w/_actions'
+    )
+  })
+
   it('synchronizes failed steps for subsequent always or continue-on-error steps', async () => {
     jest
       .mocked(execPodStep)
-      .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0)
       .mockRejectedValueOnce(new Error('step exited 1'))
 
@@ -221,7 +232,6 @@ describe('runner workspace synchronization', () => {
   it('reports both execution and synchronization errors', async () => {
     jest
       .mocked(execPodStep)
-      .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0)
       .mockRejectedValueOnce(new Error('step exited 1'))
     jest.mocked(execCpFromPod).mockRejectedValue(new Error('transfer failed'))

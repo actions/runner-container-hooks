@@ -41,7 +41,7 @@ describe('prepare job response ports', () => {
       })
     jest.mocked(k8s.prunePods).mockResolvedValue(undefined)
     jest.mocked(k8s.waitForPodPhases).mockResolvedValue(undefined)
-    jest.mocked(k8s.execCpToPod).mockResolvedValue(undefined)
+    jest.mocked(k8s.execCpToPod).mockResolvedValue(true)
     jest.mocked(k8s.isPodContainerAlpine).mockResolvedValue(false)
   })
 
