@@ -523,8 +523,8 @@ export async function execCpToPod(
         'sh',
         '-c',
         `tar xf - --no-same-owner -C ${shlex.quote(containerPath)} 2>/dev/null; ` +
-          `find ${shlex.quote(containerPath)} -type f -exec chmod u+rw {} \\; 2>/dev/null; ` +
-          `find ${shlex.quote(containerPath)} -type d -exec chmod u+rwx {} \\; 2>/dev/null`
+          `find ${shlex.quote(containerPath)} -type f -exec chmod u+rw {} + 2>/dev/null; ` +
+          `find ${shlex.quote(containerPath)} -type d -exec chmod u+rwx {} + 2>/dev/null`
       ]
       const readStream = tar.pack(runnerPath)
       const errStream = new WritableStreamBuffer()
@@ -587,23 +587,30 @@ export async function execCpToPod(
 
   let attempts = 15
   const delay = 1000
+  let want: string | undefined
   for (let i = 0; i < attempts; i++) {
     try {
-      const want = await localCalculateOutputHashSorted([
-        'sh',
-        '-c',
-        listDirAllCommand(runnerPath)
+      const [expected, got] = await Promise.all([
+        want !== undefined
+          ? Promise.resolve(want)
+          : localCalculateOutputHashSorted([
+              'sh',
+              '-c',
+              listDirAllCommand(runnerPath)
+            ]).then(hash => {
+              want = hash
+              return hash
+            }),
+        execCalculateOutputHashSorted(podName, JOB_CONTAINER_NAME, [
+          'sh',
+          '-c',
+          listDirAllCommand(containerPath)
+        ])
       ])
 
-      const got = await execCalculateOutputHashSorted(
-        podName,
-        JOB_CONTAINER_NAME,
-        ['sh', '-c', listDirAllCommand(containerPath)]
-      )
-
-      if (got !== want) {
+      if (got !== expected) {
         core.debug(
-          `The hash of the directory does not match the expected value; want='${want}' got='${got}'`
+          `The hash of the directory does not match the expected value; want='${expected}' got='${got}'`
         )
         await sleep(delay)
         continue

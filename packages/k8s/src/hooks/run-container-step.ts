@@ -34,9 +34,7 @@ export async function runContainerStep(
 
   let secretName: string | undefined = undefined
   try {
-    const envs = JSON.parse(
-      JSON.stringify(stepContainer.environmentVariables ?? {})
-    )
+    const envs = { ...(stepContainer.environmentVariables ?? {}) }
     envs['GITHUB_ACTIONS'] = 'true'
     if (!('CI' in envs)) {
       envs.CI = 'true'
