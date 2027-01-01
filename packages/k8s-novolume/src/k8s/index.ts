@@ -398,11 +398,11 @@ export async function execCalculateOutputHashSorted(
 ): Promise<string> {
   const exec = new k8s.Exec(kc)
 
-  let output = ''
+  const chunks: Buffer[] = []
   const outputWriter = new stream.Writable({
     write(chunk, _enc, cb) {
       try {
-        output += chunk.toString('utf8')
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
         cb()
       } catch (e) {
         cb(e as Error)
@@ -459,6 +459,7 @@ export async function execCalculateOutputHashSorted(
   }
 
   outputWriter.end()
+  const output = Buffer.concat(chunks).toString('utf8')
 
   // Sort lines for consistent ordering across platforms
   const sortedOutput =
@@ -481,13 +482,14 @@ export async function localCalculateOutputHashSorted(
       stdio: ['ignore', 'pipe', 'ignore']
     })
 
-    let output = ''
-    child.stdout.on('data', chunk => {
-      output += chunk.toString('utf8')
+    const chunks: Buffer[] = []
+    child.stdout.on('data', (chunk: Buffer) => {
+      chunks.push(chunk)
     })
     child.on('error', reject)
     child.on('close', (code: number) => {
       if (code === 0) {
+        const output = Buffer.concat(chunks).toString('utf8')
         // Sort lines for consistent ordering across distributions/platforms
         const sortedOutput =
           output
