@@ -43,11 +43,24 @@ export async function runScriptStep(
     JOB_CONTAINER_NAME
   )
   const runnerActions = join(workdir, '_actions')
+  const copyErrors: unknown[] = []
+  const copyTasks: Promise<void>[] = [
+    execCpToPod(state.jobPod, runnerTemp, containerTempSrc).catch(err => {
+      copyErrors.push(err)
+    })
+  ]
   if (fs.existsSync(runnerActions)) {
     // Local composites can cause the runner to download actions after prepare_job.
-    await execCpToPod(state.jobPod, runnerActions, '/__w/_actions')
+    copyTasks.push(
+      execCpToPod(state.jobPod, runnerActions, '/__w/_actions').catch(err => {
+        copyErrors.push(err)
+      })
+    )
   }
-  await execCpToPod(state.jobPod, runnerTemp, containerTempSrc)
+  await Promise.all(copyTasks)
+  if (copyErrors.length) {
+    throw copyErrors[0]
+  }
 
   // Copy GitHub directories from temp to /github
   // Merge strategy:
@@ -61,11 +74,21 @@ export async function runScriptStep(
     // Overwrite _runner_file_commands
     'cp -a "$SRC/_runner_file_commands/." "$DST/_runner_file_commands"',
     `find "$SRC" -type f ! -path "*/_runner_file_commands/*" -exec sh -c '
-    rel="\${1#$2/}"
-    target="$3/$rel"
-    mkdir -p "$(dirname "$target")"
-    cp -a "$1" "$target"
-  ' _ {} "$SRC" "$DST" \\;`,
+    src="$1"
+    dst="$2"
+    shift 2
+    last_dir=""
+    for f do
+      rel=\${f#"$src"/}
+      target="$dst/$rel"
+      dir=\${target%/*}
+      if [ "$dir" != "$last_dir" ]; then
+        mkdir -p "$dir"
+        last_dir="$dir"
+      fi
+      cp -a "$f" "$target"
+    done
+  ' _ "$SRC" "$DST" {} +`,
     // Remove _temp_pre after merging
     'rm -rf /__w/_temp_pre'
   ]
@@ -106,15 +129,25 @@ export async function runScriptStep(
 
   try {
     // The runner loads local action manifests outside the job pod.
-    await syncWorkspace(state.jobPod, workspace, workdir)
     core.debug(
       `Copying from job pod '${state.jobPod}' ${containerTemp} to ${runnerTemp}`
     )
-    await execCpFromPod(
-      state.jobPod,
-      `${containerTemp}/_runner_file_commands`,
-      `${workdir}/_temp`
-    )
+    const syncErrors: unknown[] = []
+    await Promise.all([
+      syncWorkspace(state.jobPod, workspace, workdir).catch(err => {
+        syncErrors.push(err)
+      }),
+      execCpFromPod(
+        state.jobPod,
+        `${containerTemp}/_runner_file_commands`,
+        `${workdir}/_temp`
+      ).catch(err => {
+        syncErrors.push(err)
+      })
+    ])
+    if (syncErrors.length) {
+      throw syncErrors[0]
+    }
   } catch (error) {
     const message = `failed to synchronize files from job pod: ${formatError(error)}`
     throw new Error(stepError ? `${stepError.message}; ${message}` : message)
