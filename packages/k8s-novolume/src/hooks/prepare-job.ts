@@ -132,6 +132,13 @@ export async function prepareJob(
     throw new Error(`pod failed to come online with error: ${formatError(err)}`)
   }
 
+  const alpineCheck: Promise<
+    { ok: true; value: boolean } | { ok: false; err: unknown }
+  > = isPodContainerAlpine(createdPod.metadata.name, JOB_CONTAINER_NAME).then(
+    value => ({ ok: true as const, value }),
+    err => ({ ok: false as const, err })
+  )
+
   await execCpToPod(createdPod.metadata.name, runnerWorkspace, '/__w')
 
   if (prepareScript) {
@@ -156,17 +163,13 @@ export async function prepareJob(
 
   core.debug('Job pod is ready for traffic')
 
-  let isAlpine = false
-  try {
-    isAlpine = await isPodContainerAlpine(
-      createdPod.metadata.name,
-      JOB_CONTAINER_NAME
-    )
-  } catch (err) {
-    const message = formatError(err)
+  const alpineResult = await alpineCheck
+  if (!alpineResult.ok) {
+    const message = formatError(alpineResult.err)
     core.debug(`Failed to determine if the pod is alpine: ${message}`)
     throw new Error(`failed to determine if the pod is alpine: ${message}`)
   }
+  const isAlpine = alpineResult.value
   core.debug(`Setting isAlpine to ${isAlpine}`)
   generateResponseFile(responseFile, args, createdPod, isAlpine, serviceNames)
 }
