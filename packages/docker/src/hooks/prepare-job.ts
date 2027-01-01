@@ -39,55 +39,54 @@ export async function prepareJob(
     await networkCreate(networkName)
   }
 
-  // Create Job Container
-  let containerMetadata: ContainerMetadata | undefined = undefined
-  if (!container?.image) {
-    core.info('No job container provided, skipping')
-  } else {
-    setupContainer(container, true)
+  const pullCreateAndStart = async (
+    info,
+    jobContainer = false
+  ): Promise<ContainerMetadata> => {
+    setupContainer(info, jobContainer)
 
-    const configLocation = await registryLogin(container.registry)
+    const configLocation = await registryLogin(info.registry)
     try {
-      await containerPull(container.image, configLocation)
+      await containerPull(info.image, configLocation)
     } finally {
       await registryLogout(configLocation)
     }
 
-    containerMetadata = await createContainer(
-      container,
-      generateContainerName(container.image),
+    const metadata = await createContainer(
+      info,
+      generateContainerName(info.image),
       networkName
     )
-    if (!containerMetadata?.id) {
+    if (jobContainer && !metadata?.id) {
       throw new Error('Failed to create container')
     }
-    await containerStart(containerMetadata?.id)
+    await containerStart(metadata.id)
+    return metadata
   }
 
-  // Create Service Containers
-  const servicesMetadata: ContainerMetadata[] = []
+  // Create Job Container and Service Containers in parallel
+  let jobTask: Promise<ContainerMetadata | undefined>
+  if (!container?.image) {
+    core.info('No job container provided, skipping')
+    jobTask = Promise.resolve(undefined)
+  } else {
+    jobTask = pullCreateAndStart(container, true)
+  }
+
+  let servicesTask: Promise<ContainerMetadata[]>
   if (!services?.length) {
     core.info('No service containers provided, skipping')
+    servicesTask = Promise.resolve([])
   } else {
-    for (const service of services) {
-      const configLocation = await registryLogin(service.registry)
-      try {
-        await containerPull(service.image, configLocation)
-      } finally {
-        await registryLogout(configLocation)
-      }
-
-      setupContainer(service)
-      const response = await createContainer(
-        service,
-        generateContainerName(service.image),
-        networkName
-      )
-
-      servicesMetadata.push(response)
-      await containerStart(response.id)
-    }
+    servicesTask = allOrThrow(
+      services.map(service => pullCreateAndStart(service))
+    )
   }
+
+  const [containerMetadata, servicesMetadata] = await allOrThrow([
+    jobTask,
+    servicesTask
+  ])
 
   if (
     (container && !containerMetadata?.id) ||
@@ -136,6 +135,23 @@ export async function prepareJob(
     servicesMetadata,
     isAlpine
   )
+}
+
+// Wait for every task to settle before throwing the first error, so a
+// failed pull does not leave sibling containers starting in the background
+// after prepareJob has already failed.
+async function allOrThrow<T extends readonly unknown[]>(
+  tasks: { [K in keyof T]: Promise<T[K]> }
+): Promise<T> {
+  const results = await Promise.allSettled(tasks)
+  const values: unknown[] = []
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      throw result.reason
+    }
+    values.push(result.value)
+  }
+  return values as T
 }
 
 function generateResponseFile(
