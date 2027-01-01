@@ -101,7 +101,10 @@ export async function createPod(
   appPod.spec.containers = containers
   appPod.spec.restartPolicy = 'Never'
 
-  const nodeName = await getCurrentNodeName()
+  const [nodeName, secret] = await Promise.all([
+    getCurrentNodeName(),
+    registry ? createDockerSecret(registry) : Promise.resolve(undefined)
+  ])
   const requireRwoAffinity = useRwoRequiredAffinity()
   appPod.spec.affinity = await getPodAffinity(nodeName, requireRwoAffinity)
   const claimName = getVolumeClaimName()
@@ -113,7 +116,6 @@ export async function createPod(
   ]
 
   if (registry) {
-    const secret = await createDockerSecret(registry)
     if (!secret?.metadata?.name) {
       throw new Error(`created secret does not have secret.metadata.name`)
     }

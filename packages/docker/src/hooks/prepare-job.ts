@@ -101,18 +101,23 @@ export async function prepareJob(
   }
 
   let isAlpine = false
-  if (containerMetadata?.id) {
-    isAlpine = await isContainerAlpine(containerMetadata.id)
-  }
-
-  if (containerMetadata?.id) {
-    containerMetadata.ports = await containerPorts(containerMetadata.id)
-  }
-  if (servicesMetadata?.length) {
-    for (const serviceMetadata of servicesMetadata) {
+  const metadataTasks: Promise<void>[] = servicesMetadata.map(
+    async serviceMetadata => {
       serviceMetadata.ports = await containerPorts(serviceMetadata.id)
     }
+  )
+  if (containerMetadata?.id) {
+    const meta = containerMetadata
+    metadataTasks.push(
+      isContainerAlpine(meta.id).then(result => {
+        isAlpine = result
+      }),
+      containerPorts(meta.id).then(ports => {
+        meta.ports = ports
+      })
+    )
   }
+  await Promise.all(metadataTasks)
 
   const healthChecks: Promise<void>[] = []
   if (containerMetadata) {
@@ -157,11 +162,6 @@ function generateResponseFile(
       contextMeta.ports = transformDockerPortsToContextPorts(containerMetadata)
     }
     response.context['container'] = contextMeta
-
-    if (containerMetadata.ports) {
-      response.context['container'].ports =
-        transformDockerPortsToContextPorts(containerMetadata)
-    }
   }
   if (servicesMetadata && servicesMetadata.length > 0) {
     response.state['services'] = []
